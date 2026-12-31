@@ -142,7 +142,7 @@ def pick_fv_total(fv_total_all: str | None, anchors: Iterable[float | None]) -> 
     return sorted(vals, key=lambda v: (_trailing_zeros(v), -v))[0]
 
 
-def _error(e: Exception, path: str | Path, name: str) -> str:
+def error_text(e: Exception, path: str | Path, name: str) -> str:
     """The first 120 characters of the error, naming the file by name and never by its full path."""
     text = f"{type(e).__name__}: {name}" if isinstance(e, FileNotFoundError) else str(e).replace(str(path), name)
     return text[:120]
@@ -157,7 +157,7 @@ def one(path: str | Path, period: str, name: str | None = None) -> dict:
         with open_any(path) as fh:
             root = etree.parse(fh, etree.XMLParser(huge_tree=True)).getroot()
     except Exception as e:
-        return dict(parse_error=_error(e, path, name or Path(path).name))
+        return dict(parse_error=error_text(e, path, name or Path(path).name))
     # Balance-sheet totals are instants, so unlike parse.parse a duration that ends at the period does not count.
     ctx = {}
     for c in root.findall(X + "context"):
