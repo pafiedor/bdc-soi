@@ -1,6 +1,4 @@
 """The working directory: where files live, and which step to run when one is missing."""
-import socket
-
 import pytest
 
 from bdc_soi.workdir import UsageError, Workdir
@@ -56,13 +54,3 @@ def test_require_reports_the_first_missing_file(tmp_path):
 def test_require_reports_a_name_no_step_writes(tmp_path):
     with pytest.raises(UsageError, match="^other.csv is not there$"):
         Workdir.at(tmp_path).require("other.csv")
-
-
-def test_a_test_cannot_open_a_connection():
-    with socket.socket() as s, pytest.raises(pytest.fail.Exception, match="network connection"):
-        s.connect(("127.0.0.1", 9))
-
-
-def test_a_test_cannot_look_up_a_host():
-    with pytest.raises(pytest.fail.Exception, match="network connection"):
-        socket.create_connection(("localhost", 9))

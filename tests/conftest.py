@@ -9,8 +9,11 @@ def _refuse(*args, **kwargs):
     pytest.fail("a test tried to open a network connection")
 
 
-@pytest.fixture(autouse=True)
-def no_network(monkeypatch):
-    monkeypatch.setattr(socket.socket, "connect", _refuse)
-    monkeypatch.setattr(socket.socket, "connect_ex", _refuse)
-    monkeypatch.setattr(socket, "getaddrinfo", _refuse)
+@pytest.fixture(scope="session", autouse=True)
+def no_network():
+    """For the whole session, so that fixtures of module and session scope are covered as well as the tests."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(socket.socket, "connect", _refuse)
+        patch.setattr(socket.socket, "connect_ex", _refuse)
+        patch.setattr(socket, "getaddrinfo", _refuse)
+        yield

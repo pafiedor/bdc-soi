@@ -23,11 +23,25 @@ REF = REPO / "_ref"
 BASELINE = REPO / "_baseline"
 TEXT = {"acc": str, "fv_total_all": str, "aff_values": str}
 
+
+def table(path):
+    """A CSV table in which only an empty cell is missing: the texts "None" and "N/A", which cover pages hold, are
+    kept as text, so that a table with one of them is not equal to a table with an empty cell in its place."""
+    return pd.read_csv(path, dtype=TEXT, keep_default_na=False, na_values=[""])
+
 needs_baseline = pytest.mark.skipif(not ((REF / "raw").is_dir() and BASELINE.is_dir()),
                                     reason="needs the local _ref/raw and _baseline")
 
 
 # the comparison itself
+
+def test_only_an_empty_cell_is_read_as_missing(tmp_path):
+    (tmp_path / "a.csv").write_text("tag,value\nTradingSymbol,None\nTradingSymbol,N/A\nTradingSymbol,\n")
+    (tmp_path / "b.csv").write_text("tag,value\nTradingSymbol,\nTradingSymbol,N/A\nTradingSymbol,\n")
+    a, b = table(tmp_path / "a.csv"), table(tmp_path / "b.csv")
+    assert a.value.tolist()[:2] == ["None", "N/A"] and a.value.isna().tolist() == [False, False, True]
+    assert not frames_equal(a, b)
+
 
 TABLE = pd.DataFrame({"cik": [1, 2, 3], "name": ["a", None, "c"], "v": [1.0, None, 0.3]})
 
@@ -87,7 +101,7 @@ def listed(tmp_path_factory):
 @needs_baseline
 @pytest.mark.parametrize("name", ["denominators_raw.csv", "denominators_history.csv"])
 def test_denominators_equal_the_baseline(built, name):
-    new, old = (pd.read_csv(d / name, dtype=TEXT) for d in (built.out, BASELINE))
+    new, old = (table(d / name) for d in (built.out, BASELINE))
     # by column name: the baseline's order of the candidate columns followed a set and changed from run to run
     assert sorted(new.columns) == sorted(old.columns)
     assert frames_equal(new[old.columns], old)
@@ -97,7 +111,7 @@ def test_denominators_equal_the_baseline(built, name):
 @needs_baseline
 @pytest.mark.parametrize("name", ["recon_history.csv", "recon_gap_panel.csv"])
 def test_reconciliation_equals_the_baseline(built, name):
-    new, old = (pd.read_csv(d / name, dtype=TEXT) for d in (built.out, BASELINE))
+    new, old = (table(d / name) for d in (built.out, BASELINE))
     assert frames_equal(new, old)
 
 
@@ -118,7 +132,7 @@ def test_yearly_files_equal_the_baseline(built, name):
 @pytest.mark.parametrize("name", ["cover_tags_raw.csv", "cover_tags_wide.csv", "listing_cover.csv",
                                   "listing_status.csv", "listing_entities.csv", "listing_flag.csv"])
 def test_listing_equals_the_baseline(listed, name):
-    new, old = (pd.read_csv(d / name, dtype=TEXT) for d in (listed.out, BASELINE))
+    new, old = (table(d / name) for d in (listed.out, BASELINE))
     assert frames_equal(new, old)
 
 
@@ -127,7 +141,7 @@ def test_listing_equals_the_baseline(listed, name):
 @pytest.mark.parametrize("name", ["listing_forms.csv", "listing_meta.csv"])
 def test_submissions_tables_equal_the_baseline_in_any_row_order(listed, name):
     # the baseline's rows follow the order in which the file system listed subm/
-    new, old = (pd.read_csv(d / name, dtype=TEXT) for d in (listed.out, BASELINE))
+    new, old = (table(d / name) for d in (listed.out, BASELINE))
     assert frames_equal(*(t.sort_values(list(t.columns), ignore_index=True) for t in (new, old)))
 
 
@@ -136,7 +150,7 @@ def test_submissions_tables_equal_the_baseline_in_any_row_order(listed, name):
 def test_families_equal_the_reference():
     ref = runpy.run_path(str(REF / "src" / "managers.py"))  # leaves no __pycache__ in _ref
     with (files("bdc_soi") / "data" / "families.csv").open(encoding="utf-8") as fh:
-        table = pd.read_csv(fh)
-    assert list(table.itertuples(index=False, name=None)) == ref["FAMILIES"]
+        patterns = pd.read_csv(fh)
+    assert list(patterns.itertuples(index=False, name=None)) == ref["FAMILIES"]
     names = pd.read_csv(BASELINE / "universe.csv").name
     assert [family(n) for n in names] == [ref["family"](n) for n in names]
