@@ -48,8 +48,8 @@ bdc-soi --workdir work listing
 
 | command | reads | writes | time in the reference build |
 | --- | --- | --- | --- |
-| `universe` | SEC lists, EDGAR full-text search, submissions | `out/universe.csv`, `out/registers/`, `out/bdc_universe_2022_2026.csv`, `out/n54a_filers.csv` | not timed |
-| `fetch` | submissions, filing folders | `raw/`, `out/fetch_log_history.csv` | not timed |
+| `universe` | SEC lists, EDGAR full-text search, submissions | `out/universe.csv`, `out/registers/`, `out/bdc_universe_2022_2026.csv`, `out/n54a_filers.csv` | live check: 7 min 6 s, with waits after server errors |
+| `fetch` | submissions, filing folders | `raw/`, `out/fetch_log_history.csv` | not timed in full; live check: 50 s for three companies (45 filings) |
 | `denominators` | `raw/` | `out/denominators_raw.csv`, `out/denominators_history.csv` | 21 s |
 | `build` | `raw/`, the totals | `out/positions/`, `out/facts_long/`, `out/recon_history.csv`, `out/recon_gap_panel.csv` | 212 s |
 | `coverage` | `out/recon_history.csv` | `out/coverage_by_quarter.csv` | under 1 s |
@@ -162,6 +162,14 @@ A company is a candidate if it is in one of two sources:
    EDGAR has no submissions for it;
 2. the N-54A filings (election to be a BDC) found by EDGAR full-text search from 2001. A company that is only here is
    included if it elected in 2010 or later, has a 10-Q or 10-K in the window, and did not withdraw before it.
+
+A run of `universe --refresh` on 31 December 2026 gave 415 candidates, of which 274 are included: 253 from the SEC
+lists and 21 by N-54A election. Of the 141 left out, 118 withdrew before the window, 17 elected before 2010 and are on
+no SEC list, 4 have no 10-Q or 10-K in the window, and 2 have no submissions on EDGAR. The universe behind the
+reference build is a little older: 413 candidates, 273 included (253 and 20). The two candidates added since are N-54A
+elections filed in September and October 2026; one is included and one has no periodic filing yet. Two companies
+included in both have since filed an N-54C, which ends their scope at 2026-09-30. Of the 273 companies of the
+reference build, 218 have a filing in the manifest.
 
 `out/universe.csv` keeps every candidate, with the reason for its inclusion or exclusion. The scope of a company ends
 with the last quarter-end before it files an N-54C (withdrawal of the election). Two overrides in
