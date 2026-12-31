@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bdc-soi"
+version = "0.1.0"
+description = "Schedule-of-investments tables for business development companies, built from SEC filings"
+requires-python = ">=3.10"
+license = {text = "MIT"}
+authors = [{name = "Paweł Fiedor"}]
+dependencies = ["pandas>=2.0,<3", "numpy", "lxml", "pyarrow", "requests"]
+
+[project.optional-dependencies]
+dev = ["pytest", "ruff==0.17.8"]
+
+[project.scripts]
+bdc-soi = "bdc_soi.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+bdc_soi = ["data/*.csv"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "tests"]
+markers = ["slow: needs a long run; select with -m slow"]
+addopts = "-m 'not slow'"
+
+[tool.ruff]
+line-length = 120
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["bdc_soi"]
