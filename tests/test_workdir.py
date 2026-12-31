@@ -31,12 +31,18 @@ def test_require_says_to_fetch_when_raw_is_missing(tmp_path):
         Workdir.at(tmp_path).require("raw")
 
 
+def test_require_says_to_run_listing_when_subm_is_missing(tmp_path):
+    with pytest.raises(UsageError, match="^subm/ is not there; run listing first$"):
+        Workdir.at(tmp_path).require("subm")
+
+
 def test_require_passes_when_everything_is_there(tmp_path):
     w = Workdir.at(tmp_path)
     w.raw.mkdir()
+    w.subm.mkdir()
     w.out.mkdir()
     (w.out / "universe.csv").write_text("cik\n")
-    w.require("raw", "universe.csv")
+    w.require("raw", "subm", "universe.csv")
 
 
 def test_require_reports_the_first_missing_file(tmp_path):

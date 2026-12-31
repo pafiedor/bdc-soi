@@ -16,6 +16,9 @@ STEP_FOR = {
     "listing_forms.csv": "listing",
 }
 
+# the command that fills each directory
+STEP_FOR_DIR = {"raw": "fetch", "subm": "listing"}
+
 
 class UsageError(Exception):
     """A one-line message about how the command was run; the command line exits with code 2."""
@@ -42,10 +45,10 @@ class Workdir:
         return self.root / "subm"
 
     def require(self, *names: str) -> None:
-        """Raise UsageError for the first missing name: a file in out/, or "raw" for the raw/ directory."""
+        """Raise UsageError for the first missing name: a file in out/, or "raw" or "subm" for the directory."""
         for name in names:
-            if name == "raw":
-                if not self.raw.is_dir():
-                    raise UsageError("raw/ is not there; run fetch first")
+            if name in STEP_FOR_DIR:
+                if not (self.root / name).is_dir():
+                    raise UsageError(f"{name}/ is not there; run {STEP_FOR_DIR[name]} first")
             elif not (self.out / name).is_file():
                 raise UsageError(f"{name} is not there; run {STEP_FOR[name]} first")

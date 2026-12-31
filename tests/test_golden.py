@@ -2,7 +2,9 @@
 
 The comparison needs the local _ref/ and _baseline/ directories and some minutes: pytest -m slow tests/test_golden.py
 """
+import runpy
 import shutil
+from importlib.resources import files
 from pathlib import Path
 
 import pandas as pd
@@ -11,6 +13,8 @@ import pytest
 
 from bdc_soi.build import build
 from bdc_soi.denominators import run
+from bdc_soi.families import family
+from bdc_soi.listing import cover, cover_tags, forms, status
 from bdc_soi.workdir import Workdir
 from golden import frames_equal
 
@@ -50,16 +54,32 @@ def test_a_difference_is_found_and_printed(other, said, capsys):
 
 # the tables
 
-@pytest.fixture(scope="module")
-def built(tmp_path_factory):
-    """A workdir built from the raw files of _ref, read through a symlink, and its fetch log and universe."""
-    w = Workdir.at(tmp_path_factory.mktemp("golden"))
+def seeded(root):
+    """A workdir with the raw files of _ref, read through a symlink, and its fetch log and universe."""
+    w = Workdir.at(root)
     w.raw.symlink_to(REF / "raw", target_is_directory=True)
     w.out.mkdir()
     for name in ("fetch_log_history.csv", "universe.csv"):
         shutil.copyfile(REF / "out" / name, w.out / name)
+    return w
+
+
+@pytest.fixture(scope="module")
+def built(tmp_path_factory):
+    w = seeded(tmp_path_factory.mktemp("golden"))
     run(w)
     build(w)
+    return w
+
+
+@pytest.fixture(scope="module")
+def listed(tmp_path_factory):
+    w = seeded(tmp_path_factory.mktemp("golden_listing"))
+    shutil.copytree(REF / "subm", w.subm)
+    cover_tags(w, all_instances=True)
+    cover(w)
+    forms(w)
+    status(w, panel_end="2026-06-30")
     return w
 
 
@@ -91,3 +111,32 @@ def test_yearly_files_equal_the_baseline(built, name):
         new, old = built.out / name / file, BASELINE / name / file
         assert pq.read_schema(new).equals(pq.read_schema(old)), file
         assert frames_equal(pd.read_parquet(new), pd.read_parquet(old)), file
+
+
+@pytest.mark.slow
+@needs_baseline
+@pytest.mark.parametrize("name", ["cover_tags_raw.csv", "cover_tags_wide.csv", "listing_cover.csv",
+                                  "listing_status.csv", "listing_entities.csv", "listing_flag.csv"])
+def test_listing_equals_the_baseline(listed, name):
+    new, old = (pd.read_csv(d / name, dtype=TEXT) for d in (listed.out, BASELINE))
+    assert frames_equal(new, old)
+
+
+@pytest.mark.slow
+@needs_baseline
+@pytest.mark.parametrize("name", ["listing_forms.csv", "listing_meta.csv"])
+def test_submissions_tables_equal_the_baseline_in_any_row_order(listed, name):
+    # the baseline's rows follow the order in which the file system listed subm/
+    new, old = (pd.read_csv(d / name, dtype=TEXT) for d in (listed.out, BASELINE))
+    assert frames_equal(*(t.sort_values(list(t.columns), ignore_index=True) for t in (new, old)))
+
+
+@pytest.mark.slow
+@needs_baseline
+def test_families_equal_the_reference():
+    ref = runpy.run_path(str(REF / "src" / "managers.py"))  # leaves no __pycache__ in _ref
+    with (files("bdc_soi") / "data" / "families.csv").open(encoding="utf-8") as fh:
+        table = pd.read_csv(fh)
+    assert list(table.itertuples(index=False, name=None)) == ref["FAMILIES"]
+    names = pd.read_csv(BASELINE / "universe.csv").name
+    assert [family(n) for n in names] == [ref["family"](n) for n in names]
