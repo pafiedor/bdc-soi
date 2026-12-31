@@ -21,8 +21,7 @@ search() {
     esac
 }
 
-search "email address" -E '[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+\.[A-Za-z]{2,}' -- . \
-    ':(exclude)pyproject.toml' ':(exclude)LICENSE' ':(exclude)*/LICENSE'
+search "email address" -E '[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+\.[A-Za-z]{2,}' -- .
 search "local path" -E '/Users/|/home/|/sessions/' -- .
 search "out-of-scope term" -i -E \
     'borrower_id|facility_id|track_id|dispersion|peer_dev|incremental_test|PREREG|lead-lag|nonaccrual|html_maturity|same-loan' -- .

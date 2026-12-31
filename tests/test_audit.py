@@ -40,12 +40,15 @@ def test_audit_passes_on_a_clean_repo(tmp_path):
     assert result.returncode == 0 and "audit: clean (2 tracked files)" in result.stdout
 
 
-@pytest.mark.parametrize("name", ["pyproject.toml", "LICENSE", "manifest/LICENSE", "tests/test_audit.py"])
+@pytest.mark.parametrize("name", ["tests/test_audit.py"])
 def test_files_that_may_hold_an_address(tmp_path, name):
     assert run_audit(repo_with(tmp_path, name, ADDRESS)).returncode == 0
 
 
-@pytest.mark.parametrize("name", ["tests/test_other.py", "docs/LICENSE.md", "a file.txt", "zażółć.txt"])
+@pytest.mark.parametrize("name", [
+    "tests/test_other.py", "pyproject.toml", "LICENSE", "manifest/LICENSE",
+    "docs/LICENSE.md", "a file.txt", "zażółć.txt",
+])
 def test_no_other_file_may_hold_an_address(tmp_path, name):
     assert run_audit(repo_with(tmp_path, name, ADDRESS)).returncode != 0
 
