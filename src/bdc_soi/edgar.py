@@ -9,6 +9,9 @@ import requests
 from bdc_soi.workdir import UsageError
 
 MIN_GAP = 0.2          # ~5 requests/s, half the SEC ceiling
+# Answers that are worth asking again for. 429 and 503 are the reference behaviour; 500, 502 and 504 were added
+# after the SEC's full-text search returned transient 500s to requests that succeeded when repeated.
+RETRY_STATUS = (429, 503, 500, 502, 504)
 
 
 def user_agent() -> str:
@@ -37,7 +40,7 @@ class Client:
                 self._sleep(MIN_GAP - dt)
             r = self._get(url, headers=headers, timeout=120, **kw)
             self._last = self._clock()
-            if r.status_code in (429, 503) and attempt < retries - 1:
+            if r.status_code in RETRY_STATUS and attempt < retries - 1:
                 self._sleep(15 * (attempt + 1))  # back off: 15, 30, 45 ... s
                 continue
             r.raise_for_status()

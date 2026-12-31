@@ -82,6 +82,24 @@ def test_backs_off_on_429_and_503_then_succeeds(agent):
     assert slept == [15, 30]
 
 
+@pytest.mark.parametrize("status", [500, 502, 504])
+def test_backs_off_on_a_transient_server_error_then_succeeds(agent, status):
+    slept = []
+    client = Client(get=answering(status, status, 200), sleep=slept.append, clock=ticking())
+    assert client.get("u").status_code == 200
+    assert slept == [15, 30]
+
+
+def test_a_server_error_that_lasts_is_raised_after_the_same_number_of_attempts(agent):
+    slept, calls = [], []
+    client = Client(get=answering(*[500] * 6, calls=calls), sleep=slept.append, clock=ticking())
+    with pytest.raises(requests.HTTPError) as err:
+        client.get("u")
+    assert err.value.response.status_code == 500
+    assert len(calls) == 6
+    assert slept == [15, 30, 45, 60, 75]
+
+
 def test_last_refusal_is_raised_after_the_retries(agent):
     slept, calls = [], []
     client = Client(get=answering(429, 429, 429, calls=calls), sleep=slept.append, clock=ticking())
@@ -93,9 +111,10 @@ def test_last_refusal_is_raised_after_the_retries(agent):
     assert agent not in str(err.value)
 
 
-def test_other_errors_are_raised_at_once(agent):
+@pytest.mark.parametrize("status", [403, 404, 501])
+def test_other_errors_are_raised_at_once(agent, status):
     slept, calls = [], []
-    client = Client(get=answering(404, calls=calls), sleep=slept.append, clock=ticking())
+    client = Client(get=answering(status, calls=calls), sleep=slept.append, clock=ticking())
     with pytest.raises(requests.HTTPError):
         client.get("u")
     assert len(calls) == 1
