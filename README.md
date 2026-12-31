@@ -43,7 +43,7 @@ bdc-soi --workdir work fetch
 bdc-soi --workdir work denominators
 bdc-soi --workdir work build
 bdc-soi --workdir work coverage
-bdc-soi --workdir work listing --panel-end 2026-06-30
+bdc-soi --workdir work listing
 ```
 
 | command | reads | writes | time in the reference build |
@@ -189,7 +189,7 @@ without it a company that elected after the first run and is on no SEC list does
 
 The dates and the overrides, with their reasons, are in `src/bdc_soi/data/listing_dates.csv` and
 `src/bdc_soi/data/nav_overrides.csv`. A tender programme counts as stopped if its last offer is more than nine months
-before the panel end; it then ends six months after that offer. `--panel-end` sets that date. The default is the latest
+before the panel end; it then ends six months after that offer. `--panel-end` sets that date; pass it only to reproduce a build as of an earlier date. The default is the latest
 period end among the filings; the reference build used 2026-06-30.
 
 `listing` downloads the submissions of each company once, into `subm/`, and never again. Delete `subm/`, or the file
