@@ -1,0 +1,12 @@
+/_ref/
+/_baseline/
+/work/
+/raw/
+/out/
+/subm/
+/.venv/
+/.superpowers/
+/docs/superpowers/
+*.parquet
+*.xml
+*.gz
