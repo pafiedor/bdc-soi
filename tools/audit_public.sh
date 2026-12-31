@@ -27,12 +27,25 @@ report() {
     fail=1
 }
 
+# ---- large files, first: they fail the audit by themselves, and their contents are not searched, because a
+# regex library can need time that grows with the square of the length of a line (glibc on a line of 1 MB)
+
+large=$( { git -c core.quotePath=false ls-tree -r -l HEAD \
+              | awk -F'\t' '{ n = split($1, a, " "); if (a[n] + 0 > 1048576) print $2 }'
+          [ "$dirty" -eq 1 ] && git -c core.quotePath=false ls-files | while IFS= read -r f; do
+              [ -f "$f" ] && [ "$(wc -c < "$f")" -gt 1048576 ] && echo "$f"
+          done; } | sort -u)
+[ -n "$large" ] && report "file over 1 MB, contents not searched" "$large"
+NOT_LARGE=$(printf '%s' "$large" | sed 's/^/:(exclude,literal)/')     # one pathspec a line
+
 # ---- the patterns (extended regular expressions)
 
+# Neither address pattern starts with a repeated class: one character before the @ finds the same lines, and
+# "[...]+@" would be tried again from every character of a long unbroken run.
 # an address; a host without a dot counts, but not the version of a GitHub action (actions/checkout@v4)
-EMAIL='[A-Za-z0-9._%+-]+@(([A-Za-uw-z0-9]|v[A-Za-z-])[A-Za-z0-9.-]*|[A-Za-z0-9-]+\.[A-Za-z][A-Za-z0-9-]*)'
+EMAIL='[A-Za-z0-9._%+-]@(([A-Za-uw-z0-9]|v[A-Za-z-])[A-Za-z0-9.-]*|[A-Za-z0-9-]+\.[A-Za-z][A-Za-z0-9-]*)'
 # an address spelled out: name at host dot org
-SPELLED='[A-Za-z0-9._-]+ *(\(at\)|\[at\]| at ) *[A-Za-z0-9-]+ *(\(dot\)|\[dot\]| dot ) *[A-Za-z]+'
+SPELLED='[A-Za-z0-9._-] *(\(at\)|\[at\]| at ) *[A-Za-z0-9-]+ *(\(dot\)|\[dot\]| dot ) *[A-Za-z]+'
 LOCAL_PATH='(^|[^A-Za-z0-9_.])~/|/Users/|/home/|/sessions/|/Volumes/|/private/|/root/|/mnt/|/tmp/|/var/folders/'
 LOCAL_PATH="$LOCAL_PATH"'|[A-Za-z]:[\\/]Users|(^|[^A-Za-z0-9])tmv([^A-Za-z0-9]|$)'
 TERMS='borrower[-_ ]?(id|match)|facility[-_ ]?id|track[-_ ]?id|dispersion|peer[-_ ]?dev|incremental[-_ ]?test'
@@ -46,16 +59,19 @@ LABEL='(^|[^A-Za-z0-9_])REF([^A-Za-z0-9_]|$)'
 
 # search LABEL GIT-GREP-OPTIONS: the files at HEAD and, if they differ, the files as they are now.
 # -a: a file that git takes for binary is searched all the same.
+# The names of the large files are split at line ends only and are not expanded as patterns.
 search() {
     label=$1; shift
-    hits=$(git -c core.quotePath=false grep -n -a "$@" HEAD -- . "$SELF")
+    set -f; IFS='
+'
+    hits=$(git -c core.quotePath=false grep -n -a "$@" HEAD -- . "$SELF" $NOT_LARGE)
     case $? in
         0) report "$label" "$hits" ;;
         1) ;;
         *) report "$label: the search itself failed" "" ;;
     esac
     [ "$dirty" -eq 1 ] || return 0
-    hits=$(git -c core.quotePath=false grep -n -a "$@" -- . "$SELF")
+    hits=$(git -c core.quotePath=false grep -n -a "$@" -- . "$SELF" $NOT_LARGE)
     case $? in
         0) report "$label, not committed" "$hits" ;;
         1) ;;
@@ -99,13 +115,6 @@ hits=$( { git -c core.quotePath=false diff --numstat "$EMPTY_TREE" HEAD
           [ "$dirty" -eq 1 ] && git -c core.quotePath=false diff --numstat "$EMPTY_TREE"; } \
     | grep '^-' | cut -f3 | sort -u)
 [ -n "$hits" ] && report "binary file" "$hits"
-
-hits=$( { git -c core.quotePath=false ls-tree -r -l HEAD \
-              | awk -F'\t' '{ n = split($1, a, " "); if (a[n] + 0 > 1048576) print $2 }'
-          [ "$dirty" -eq 1 ] && git -c core.quotePath=false ls-files | while IFS= read -r f; do
-              [ -f "$f" ] && [ "$(wc -c < "$f")" -gt 1048576 ] && echo "$f"
-          done; } | sort -u)
-[ -n "$hits" ] && report "file over 1 MB" "$hits"
 
 # ---- the history: every commit message, and who wrote and committed
 

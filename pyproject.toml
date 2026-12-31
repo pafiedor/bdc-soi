@@ -29,6 +29,7 @@ pythonpath = ["src", "tests"]
 markers = ["slow: needs a long run; select with -m slow"]
 addopts = "-m 'not slow'"
 filterwarnings = ["error"]
+faulthandler_timeout = 300
 
 [tool.ruff]
 line-length = 120

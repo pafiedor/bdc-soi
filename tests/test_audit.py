@@ -61,9 +61,9 @@ def repo_with(tmp_path, name=None, text="", message="Add a file", **env):
     return repo
 
 
-def run_audit(repo, cwd=None):
+def run_audit(repo, cwd=None, timeout=120):
     return subprocess.run(["sh", str(repo / "tools" / "audit_public.sh")], cwd=cwd or repo, env=environment(),
-                          capture_output=True, text=True)
+                          capture_output=True, text=True, timeout=timeout)
 
 
 def fails_with(result, label):
@@ -330,10 +330,15 @@ def test_audit_fails_on_a_symbolic_link(tmp_path):
     assert fails_with(result, "symbolic link") and "raw.md" in result.stdout
 
 
+def short_lines(size):
+    """Text of up to 1 MB in lines of 64 characters. One line of that length can take a regex library for ever."""
+    return (("x" * 63 + "\n") * 16_384)[:size]
+
+
 @pytest.mark.parametrize("committed", [True, False])
 def test_audit_fails_on_a_file_over_1_mb(tmp_path, committed):
     repo = repo_with(tmp_path)
-    put(repo, "big one.md", "x" * 1_048_576)       # one byte over, with the newline
+    put(repo, "big one.md", short_lines(1_048_576))       # one byte over, with the newline
     git(repo, "add", "-A")
     if committed:
         commit(repo)
@@ -342,7 +347,21 @@ def test_audit_fails_on_a_file_over_1_mb(tmp_path, committed):
 
 
 def test_a_file_of_1_mb_passes(tmp_path):
-    assert run_audit(repo_with(tmp_path, "big one.md", "x" * 1_048_575)).returncode == 0
+    assert run_audit(repo_with(tmp_path, "big one.md", short_lines(1_048_575))).returncode == 0
+
+
+@pytest.mark.parametrize("committed", [True, False])
+@pytest.mark.parametrize("name", ["big one.md", "docs/big [1]*.md"])
+def test_a_file_over_1_mb_is_reported_and_its_contents_are_not_searched(tmp_path, name, committed):
+    repo = repo_with(tmp_path, "docs/big 1.md", ADDRESS)       # the name of the large file is not taken as a pattern
+    put(repo, name, "x" * 1_048_576 + ADDRESS)                 # all on one line
+    git(repo, "add", "-A")
+    if committed:
+        commit(repo)
+    result = run_audit(repo, timeout=10)
+    assert fails_with(result, "file over 1 MB, contents not searched") and name in result.stdout
+    assert fails_with(result, "email address") and "docs/big 1.md:1:" in result.stdout
+    assert ADDRESS not in result.stdout.replace(f"docs/big 1.md:1:{ADDRESS}", "")
 
 
 # ---- this repository
@@ -355,3 +374,8 @@ def test_build_artefacts_are_ignored():
 
 def test_ci_fetches_the_whole_history_for_the_audit():
     assert "fetch-depth: 0" in (REPO / ".github" / "workflows" / "ci.yml").read_text()
+
+
+def test_a_run_that_hangs_ends_and_names_the_test():
+    assert "timeout-minutes: 15" in (REPO / ".github" / "workflows" / "ci.yml").read_text()
+    assert "faulthandler_timeout = 300" in (REPO / "pyproject.toml").read_text()
