@@ -151,7 +151,7 @@ an independent check.
 A company is a candidate if it is in one of two sources:
 
 1. the SEC's Business Development Company Report lists, 2022 to 2026. Every company on them is included, unless
-   its submissions cannot be read;
+   EDGAR has no submissions for it;
 2. the N-54A filings (election to be a BDC) found by EDGAR full-text search from 2001. A company that is only here is
    included if it elected in 2010 or later, has a 10-Q or 10-K in the window, and did not withdraw before it.
 
@@ -161,6 +161,8 @@ with the last quarter-end before it files an N-54C (withdrawal of the election).
 
 - NewtekOne (CIK 1587987), out of scope after 2022-12-31: it became a financial holding company in January 2023;
 - Terra Income Fund 6 (CIK 1577134), out of scope after 2022-09-30: it merged into another structure in 2022.
+
+If a request for a company's submissions fails, `universe` stops and leaves an earlier `out/universe.csv` as it was.
 
 `universe` downloads each SEC list once and keeps it in `out/registers/`; delete a file there to download it again.
 

@@ -21,6 +21,13 @@ CONTACT = "Test Person test" + "@" + "example.org"
 SEC = "https://data.sec.gov/submissions/"
 
 
+def refused(status, url="https://data.sec.gov/x"):
+    """The error raise_for_status() raises for this status."""
+    response = requests.Response()
+    response.status_code = status
+    return requests.HTTPError(f"{status} Error", response=response, request=requests.Request("GET", url).prepare())
+
+
 class FakeClient:
     """Answers from a dict of url -> data, bytes or exception; any other url is a 404."""
 
@@ -30,7 +37,7 @@ class FakeClient:
 
     def get(self, url, **kw):
         self.asked.append(url)
-        page = self.pages.get(url, requests.HTTPError("404 Client Error"))
+        page = self.pages.get(url, refused(404, url))
         if isinstance(page, Exception):
             raise page
         return type("Response", (), {"content": page, "json": lambda self: page})()
@@ -125,6 +132,26 @@ def test_universe_crawls_once_and_again_on_refresh(lists, use, monkeypatch, caps
     assert len(crawls) == 1
     assert run(lists, "universe", "--refresh") == 0
     assert len(crawls) == 2
+
+
+@pytest.mark.parametrize("failure,described", [
+    (requests.ConnectionError("down"), "ConnectionError"),
+    (requests.Timeout("slow"), "Timeout"),
+    (refused(403), "HTTPError, status 403, https://data.sec.gov/x"),
+    (refused(429), "HTTPError, status 429, https://data.sec.gov/x"),
+    (refused(500), "HTTPError, status 500, https://data.sec.gov/x"),
+])
+@pytest.mark.parametrize("before", [None, "the universe of an earlier run\n"])
+def test_universe_keeps_the_earlier_table_when_a_request_fails(lists, use, capsys, failure, described, before):
+    # the lists and the crawl are on disk, so the submissions are the first request; company 7 answers, 8 does not
+    (lists.out / "n54a_filers.csv").write_text("cik,name,n54a_date\n")
+    path = lists.out / "universe.csv"
+    if before is not None:
+        path.write_text(before)
+    use({SEC + "CIK0000000007.json": submissions("Seven Inc"), SEC + "CIK0000000008.json": failure})
+    assert run(lists, "universe") == 1
+    assert one_line(capsys) == f"bdc-soi: request failed: {described}"
+    assert (path.read_text() if path.exists() else None) == before
 
 
 # ---- fetch

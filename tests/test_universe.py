@@ -176,6 +176,12 @@ def filer(name, *filings):
     return {"name": name, "filings": {"recent": {"form": form, "filingDate": filed, "reportDate": report}}}
 
 
+def http_error(status, message=""):
+    response = requests.Response()
+    response.status_code = status
+    return requests.HTTPError(message, response=response)
+
+
 def build(reg=(), n54a=(), docs=None, overrides=None):
     asked = []
 
@@ -237,7 +243,7 @@ def test_build_universe_applies_an_override():
 def test_a_cik_without_submissions_is_a_row_not_a_crash():
     message = "404 Client Error: Not Found for url: https://data.sec.gov/x"
     table, asked = build(reg=[(10, "Missing", 2023), (11, "B", 2023)],
-                         docs={10: requests.HTTPError(message), 11: filer("B Inc")})
+                         docs={10: http_error(404, message), 11: filer("B Inc")})
     assert asked == [10, 11]
     assert list(table.columns) == COLUMNS
     assert list(table.include) == [False, True]
@@ -246,8 +252,14 @@ def test_a_cik_without_submissions_is_a_row_not_a_crash():
 
 
 def test_the_columns_are_there_when_no_submissions_can_be_read():
-    table, _ = build(reg=[(10, "Missing", 2023)], docs={10: requests.HTTPError("404")})
+    table, _ = build(reg=[(10, "Missing", 2023)], docs={10: http_error(404)})
     assert list(table.columns) == COLUMNS and len(table) == 1
+
+
+@pytest.mark.parametrize("error", [requests.ConnectionError("down"), requests.Timeout("slow"), http_error(503)])
+def test_a_failed_request_is_not_a_missing_registrant(error):
+    with pytest.raises(type(error)):
+        build(reg=[(10, "A", 2023), (11, "B", 2023)], docs={10: filer("A Inc"), 11: error})
 
 
 def test_a_usage_error_is_not_a_missing_registrant():

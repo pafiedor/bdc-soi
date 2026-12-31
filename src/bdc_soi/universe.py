@@ -22,6 +22,7 @@ from importlib.resources import files
 from pathlib import Path
 
 import pandas as pd
+import requests
 
 from bdc_soi.workdir import UsageError
 
@@ -119,7 +120,10 @@ def scope_end(n54c_dates: list[str], window_start: str, override: tuple[str, str
 
 def build_universe(reg: pd.DataFrame, n54a: pd.DataFrame, submissions: Callable[[int], dict],
                    overrides: dict[int, tuple[str, str]], window_start: str = WINDOW_START) -> pd.DataFrame:
-    """One row per candidate, included or not, from registers(), n54a_filers() and the submissions API."""
+    """One row per candidate, included or not, from registers(), n54a_filers() and the submissions API.
+
+    A registrant the API does not know (404) is a row left out; any other failed request is raised.
+    """
     last_register = reg.groupby("CIK")["year"].max().to_dict()
     elected = n54a.groupby("cik")["n54a_date"].min().to_dict()
     rows = []
@@ -130,6 +134,8 @@ def build_universe(reg: pd.DataFrame, n54a: pd.DataFrame, submissions: Callable[
         except UsageError:  # how the command was run, not this registrant
             raise
         except Exception as e:  # a few CIKs on the lists 404 on the submissions API
+            if isinstance(e, requests.RequestException) and getattr(e.response, "status_code", None) != 404:
+                raise  # no answer about this registrant: leaving it out would drop a BDC from the panel
             rows.append(dict(cik=cik, name=None, include=False, source=f"submissions_error: {str(e)[:40]}"))
             continue
         filings = list(zip(recent["form"], recent["filingDate"], recent["reportDate"], strict=True))
