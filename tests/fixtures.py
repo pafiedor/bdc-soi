@@ -25,16 +25,19 @@ def _facts(ref: str, values: dict[str, str]) -> str:
 
 
 def instance(period: str, positions: list[tuple[str, dict[str, str]]], totals: dict[str, str] | None = None,
-             extra_dims: list[tuple[str, str, dict[str, str]]] | None = None) -> bytes:
+             extra_dims: list[tuple[str, str, dict[str, str]]] | None = None,
+             others: list[tuple[list[tuple[str, str]], dict[str, str]]] | None = None) -> bytes:
     """An instance at one balance-sheet date.
 
     positions are (identifier, {concept: value}); totals are undimensioned facts of any concept;
-    extra_dims are (identifier, second axis, {concept: value}), facts that carry two dimensions.
+    extra_dims are (identifier, second axis, {concept: value}), facts that carry two dimensions;
+    others are ([(axis, member)], {concept: value}), facts on any axes.
     """
     groups = [([(IDENTIFIER_AXIS, name)], values) for name, values in positions]
     groups.append(([], totals or {}))
     groups += [([(IDENTIFIER_AXIS, name), (axis, "us-gaap:OtherMember")], values)
                for name, axis, values in extra_dims or []]
+    groups += others or []
     contexts = "".join(_context(f"c{i}", period, dims) for i, (dims, _) in enumerate(groups))
     facts = "".join(_facts(f"c{i}", values) for i, (_, values) in enumerate(groups))
     return f"{ROOT}{contexts}{facts}</xbrli:xbrl>".encode()
