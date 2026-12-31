@@ -48,7 +48,7 @@ bdc-soi --workdir work listing --panel-end 2026-06-30
 
 | command | reads | writes | time in the reference build |
 | --- | --- | --- | --- |
-| `universe` | SEC lists, EDGAR full-text search, submissions | `out/universe.csv` | not timed |
+| `universe` | SEC lists, EDGAR full-text search, submissions | `out/universe.csv`, `out/registers/`, `out/bdc_universe_2022_2026.csv`, `out/n54a_filers.csv` | not timed |
 | `fetch` | submissions, filing folders | `raw/`, `out/fetch_log_history.csv` | not timed |
 | `denominators` | `raw/` | `out/denominators_raw.csv`, `out/denominators_history.csv` | 21 s |
 | `build` | `raw/`, the totals | `out/positions/`, `out/facts_long/`, `out/recon_history.csv`, `out/recon_gap_panel.csv` | 212 s |
@@ -59,8 +59,15 @@ The reference build read 2733 instances that were already on disk, on a computer
 `denominators` uses all of them unless `--workers` says otherwise; the other commands use one. The time of `listing`
 is for a first run with the submissions already on disk; a later run reads only the cover pages of new instances.
 Requests to the SEC are at least 0.2 seconds apart, and a new instance takes two of them, so a first `fetch` of the
-full panel is long. It can be interrupted: a rerun skips the instances that are complete. The later steps read the
-filings in the log, and each `fetch` without `--only` writes the log anew.
+full panel is long. It can be interrupted: a rerun skips the instances that are complete.
+
+The later steps read the filings in the log, `out/fetch_log_history.csv`. The log is that of the last `fetch` that ran
+to its end: a run in progress writes `out/fetch_log_history.csv.part` beside it, so an interrupted run leaves the
+earlier log as it was, and a first run that is interrupted leaves none. Each `fetch` without `--only` writes the log
+anew, and `--since` narrows it, and with it the next `build`, to the periods from that date. If the submissions of a
+company cannot be read, the log keeps the rows it had for that company, `fetch` says so and returns 1. An instance
+that arrives empty is not saved, and its row has the status `error: empty instance`. `denominators`, `build` and
+`listing` stop if the log has no fetched filing, and leave their earlier output as it was.
 
 Other options:
 
@@ -123,7 +130,8 @@ with positions, 577 without, 27 after the end of the company's scope, and none t
 
 Filers tag subtotals, affiliate schedules and the holdings of joint ventures on the same axis as their positions. Each
 line of `out/positions/` has a verdict in the column `drop`: empty for a line that is kept, else the rule that
-removed it. No line is deleted. The reference build kept 603832 lines that have a fair value and removed 50936.
+removed it. No line is deleted. The reference build kept 704529 lines, 603832 of them with a fair value, and removed 50936, 50116 of them with a
+fair value.
 
 | verdict | lines removed | what the rule finds |
 | --- | --- | --- |
@@ -165,6 +173,8 @@ with the last quarter-end before it files an N-54C (withdrawal of the election).
 If a request for a company's submissions fails, `universe` stops and leaves an earlier `out/universe.csv` as it was.
 
 `universe` downloads each SEC list once and keeps it in `out/registers/`; delete a file there to download it again.
+It keeps the result of the N-54A search in `out/n54a_filers.csv` and repeats the search only with `--refresh`, so
+without it a company that elected after the first run and is on no SEC list does not become a candidate.
 
 ## Listing status
 
@@ -182,12 +192,20 @@ The dates and the overrides, with their reasons, are in `src/bdc_soi/data/listin
 before the panel end; it then ends six months after that offer. `--panel-end` sets that date. The default is the latest
 period end among the filings; the reference build used 2026-06-30.
 
+`listing` downloads the submissions of each company once, into `subm/`, and never again. Delete `subm/`, or the file
+of a company, before a later run: otherwise the forms and tender offers counted are those of the first run, and a
+company that has since listed, delisted or started a tender programme keeps its old status.
+
 The status is compared with the cover page of the same filing. In the reference build 1676 filings agree, 1051 have no
 cover-page tags, 5 differ because the company listed or delisted between period end and filing, and 1 conflicts.
 
 ## Known limits
 
 - There are almost no positions before 2023Q2: filings up to then rarely tag them.
+- Before 2023Q1 most filings have no XBRL instance at all: 200 of the 221 filings without one have periods in 2022Q2
+  to 2022Q4, and the table has only 30, 55 and 113 companies in those quarters, against 134 in 2023Q1. From 2023Q2 to
+  2025Q1 between 22 and 46 companies a quarter have an instance and no positions; `positions_pct` is weighted by
+  value and does not show them.
 - Reconciliation is weaker before 2025Q2. From 2023Q2 to 2025Q1, filings within 2 per cent hold between 54.5 and 64.0
   per cent of investments; from 2025Q2 to 2026Q3, between 74.9 and 80.9 per cent.
 - Some filings report several totals that disagree. If the positions sum to within 2 per cent of one of them and not of
@@ -198,10 +216,12 @@ cover-page tags, 5 differ because the company listed or delisted between period 
   (`src/bdc_soi/data/families.csv`). It is not a record of ownership or advisory contracts. A company that no keyword
   matches is its own family.
 - Exchange listing dates are the dates of registration forms. First trading dates were not checked independently.
-- In `out/listing_cover.csv` and `out/listing_status.csv` the column `acc` has lost its leading zeros. Join on `cik`,
-  `period` and `form`, or use `manifest/filings.csv`.
-- `listing` stops at an instance that is not well-formed XML. `build` goes on, and gives it a `parse error` status in
-  the reconciliation table.
+- In `out/listing_cover.csv` and `out/listing_status.csv` the column `acc` is a number: it has lost its leading zeros
+  and can end in `.0`. Join on `cik`, `period`, `form` and `filed`, or use `manifest/filings.csv`. Without `filed` the
+  key is not unique: two companies amended a 10-K twice.
+- An instance that is not well-formed XML does not stop a step. `build` gives it a `parse error` status in the
+  reconciliation table. `listing` skips it with a line on stderr, and its filing reads as one without cover-page tags;
+  the next `listing` tries it again.
 
 ## Licence and citation
 

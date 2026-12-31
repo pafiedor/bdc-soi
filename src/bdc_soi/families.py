@@ -1,7 +1,8 @@
 """BDC -> manager family, from registrant names.
 
 data/families.csv maps keywords to families: patterns are searched in the lower-cased name in the order of the
-file, and the first match wins. The BDCs of a family share a valuation process. An unmapped BDC is its own family.
+file, and the first match wins. An unmapped BDC is its own family. The map follows names only: it is not a record
+of ownership or of advisory contracts.
 """
 from __future__ import annotations
 
