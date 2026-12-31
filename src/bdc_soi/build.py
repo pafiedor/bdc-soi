@@ -25,9 +25,10 @@ import pandas as pd
 
 from bdc_soi.clean import dedupe
 from bdc_soi.denominators import error_text, final_denominator
+from bdc_soi.fetch import ok_filings
 from bdc_soi.parse import CORE, FV, choose_filing, parse
 from bdc_soi.subtotals import apply_rules, norm_id
-from bdc_soi.workdir import Workdir, counted
+from bdc_soi.workdir import Workdir, counted, read_table
 
 RECON_COLUMNS = ["cik", "name", "period", "form", "acc", "filed", "fv_total", "assets", "net_assets", "denom_flags",
                  "naive_sum", "clean_sum", "lines", "denom", "denom_src", "denom_note", "status", "gap_pct"]
@@ -112,12 +113,11 @@ def build(workdir: Workdir, progress: Callable[[str], None] | None = None) -> Bu
     progress, if given, is called with each progress line.
     """
     workdir.require("raw", "fetch_log_history.csv", "denominators_history.csv", "universe.csv")
-    log = pd.read_csv(workdir.out / "fetch_log_history.csv", dtype={"acc": str})
-    log = log[log.status == "ok"]
-    den = pd.read_csv(workdir.out / "denominators_history.csv",
-                      dtype={"acc": str, "fv_total_all": str, "aff_values": str})
+    log = ok_filings(workdir)  # stops here if the log has none, before anything of an earlier build is replaced
+    den = read_table(workdir.out / "denominators_history.csv",
+                     dtype={"acc": str, "fv_total_all": str, "aff_values": str})
     den = den.drop_duplicates("acc").set_index("acc")
-    scope_end = pd.read_csv(workdir.out / "universe.csv").set_index("cik").scope_end.dropna().to_dict()
+    scope_end = read_table(workdir.out / "universe.csv").set_index("cik").scope_end.dropna().to_dict()
 
     wide, longs, rec = [], [], []
     removed = Counter()

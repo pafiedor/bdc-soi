@@ -286,7 +286,8 @@ def workdir(tmp_path, bodies, statuses=None):
             (w.root / name).write_bytes(body)
         rows.append({"cik": i, "name": f"Fund {i}", "last_register": "2026-01-01", "form": "10-Q",
                      "acc": f"00000000002600000{i}", "filed": "2026-08-01", "period": PERIOD, "prim": "x.htm",
-                     "status": statuses[i] if statuses else "ok", "instance": name})
+                     "status": statuses[i] if statuses else "ok",
+                     "instance": None if statuses and statuses[i] != "ok" else name})   # as fetch writes it
     pd.DataFrame(rows).to_csv(w.out / "fetch_log_history.csv", index=False)
     return w
 
@@ -330,11 +331,20 @@ def test_a_log_with_no_readable_file_still_gives_a_table(tmp_path):
     assert r.parse_error.notna().all()
 
 
-def test_a_log_with_no_instance_gives_empty_tables(tmp_path):
-    w = workdir(tmp_path, [None], ["no inline XBRL instance"])
-    r = run(w, workers=1)
-    assert len(r) == 0
-    assert list(r) == RAW_COLUMNS + DERIVED_COLUMNS
+@pytest.mark.parametrize("statuses", [["no inline XBRL instance"], ["error: down", "no inline XBRL instance"]])
+def test_a_log_with_no_instance_is_a_usage_error_and_writes_nothing(tmp_path, statuses):
+    w = workdir(tmp_path, [None] * len(statuses), statuses)
+    with pytest.raises(UsageError, match="^fetch_log_history.csv has no fetched filing; run fetch again$"):
+        run(w, workers=1)
+    assert [p.name for p in w.out.iterdir()] == ["fetch_log_history.csv"]
+
+
+def test_two_workers_give_the_table_of_one(tmp_path):
+    w = workdir(tmp_path, [GOOD, instance(PERIOD, []), b"", GOOD])
+    one_worker = run(w, workers=1)
+    raw = (w.out / "denominators_raw.csv").read_bytes()
+    pd.testing.assert_frame_equal(run(w, workers=2), one_worker)
+    assert (w.out / "denominators_raw.csv").read_bytes() == raw
 
 
 def test_derive_only_rebuilds_the_table_without_the_instances(tmp_path):

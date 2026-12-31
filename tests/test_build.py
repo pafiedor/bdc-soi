@@ -40,7 +40,8 @@ def workdir(root, filings, scope_end=None):
         if body is not None:
             (w.root / name).parent.mkdir(exist_ok=True)
             (w.root / name).write_bytes(body)
-        rows.append({"name": f"Fund {cells['cik']}", "instance": name, **cells})
+        fetched = cells["status"] == "ok"
+        rows.append({"name": f"Fund {cells['cik']}", "instance": name if fetched else None, **cells})
     pd.DataFrame(rows).to_csv(w.out / "fetch_log_history.csv", index=False)
     ciks = sorted({f["cik"] for f in filings})
     pd.DataFrame({"cik": ciks, "scope_end": [(scope_end or {}).get(c) for c in ciks]}).to_csv(
@@ -279,7 +280,6 @@ def test_positions_without_a_fair_value_are_a_status(tmp_path, values):
 @pytest.mark.parametrize("filing,counts", [
     ({"body": instance(PERIOD, [], totals=TOTALS)}, {"filings": 1, "no_positions": 1}),
     ({"body": b""}, {"filings": 1, "parse_errors": 1}),
-    ({"body": None, "status": "no inline XBRL instance"}, {"filings": 0}),
 ])
 def test_a_build_without_any_position_writes_the_reconciliation_only(tmp_path, filing, counts):
     w = workdir(tmp_path, [{"cik": 1, **filing}])
@@ -289,6 +289,19 @@ def test_a_build_without_any_position_writes_the_reconciliation_only(tmp_path, f
     assert len(R) == counts["filings"] and set(R) == set(RECON_COLUMNS)
     assert list(panel(w)) == ["cik", "name"] and len(panel(w)) == 0
     assert not (w.out / "positions").exists() and not (w.out / "facts_long").exists()
+
+
+def test_a_log_without_a_fetched_filing_is_a_usage_error_and_nothing_is_deleted(synthetic_workdir):
+    w = synthetic_workdir
+    build(w)
+    kept = ["recon_history.csv", "recon_gap_panel.csv", "positions/positions_2026.parquet",
+            "facts_long/facts_long_2026.parquet"]
+    before = {name: (w.out / name).read_bytes() for name in kept}
+    log = pd.read_csv(w.out / "fetch_log_history.csv", dtype=str)
+    log.assign(status="submissions error: down", instance=None).to_csv(w.out / "fetch_log_history.csv", index=False)
+    with pytest.raises(UsageError, match="^fetch_log_history.csv has no fetched filing; run fetch again$"):
+        build(w)
+    assert {name: (w.out / name).read_bytes() for name in kept} == before
 
 
 # what must be there first

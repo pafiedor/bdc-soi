@@ -14,11 +14,11 @@ import requests
 
 from bdc_soi import denominators, listing, manifest
 from bdc_soi.build import build
-from bdc_soi.coverage import coverage, replace_block, to_markdown
+from bdc_soi.coverage import coverage, read_block, replace_block, to_markdown
 from bdc_soi.edgar import Client, user_agent
-from bdc_soi.fetch import fetch_history
+from bdc_soi.fetch import fetch_history, read_log
 from bdc_soi.universe import WINDOW_START, build_universe, load_overrides, n54a_filers, registers
-from bdc_soi.workdir import UsageError, Workdir
+from bdc_soi.workdir import UsageError, Workdir, read_table
 
 
 def _say(line: str) -> None:
@@ -34,13 +34,9 @@ def _print_counts(statuses: pd.Series) -> None:
         print(f"  {status}: {n}")
 
 
-def _fetch_log(w: Workdir) -> pd.DataFrame:
-    return pd.read_csv(w.out / "fetch_log_history.csv", dtype={"acc": str})
-
-
 def _coverage(w: Workdir) -> pd.DataFrame:
     w.require("recon_history.csv")
-    return coverage(pd.read_csv(w.out / "recon_history.csv", dtype={"acc": str}))
+    return coverage(read_table(w.out / "recon_history.csv", dtype={"acc": str}))
 
 
 # ---- the commands: each returns the exit code
@@ -79,17 +75,20 @@ def _universe(args: argparse.Namespace, w: Workdir) -> int:
 def _fetch(args: argparse.Namespace, w: Workdir) -> int:
     w.require("universe.csv")
     user_agent()  # before anything is written
-    universe = pd.read_csv(w.out / "universe.csv")
+    universe = read_table(w.out / "universe.csv")
     included = set(universe[universe.include].cik)
     only = set(args.only) if args.only else None
     unknown = (only or set()) - included
     if unknown:
         raise UsageError(f"not included in universe.csv: {' '.join(map(str, sorted(unknown)))}")
-    log = fetch_history(Client(), universe, w, start=args.since, only=only, progress=_say)
+    log, kept = fetch_history(Client(), universe, w, start=args.since, only=only, progress=_say)
     failed = log[log.cik.isin(only or included)].status.str.startswith(("error", "submissions error")).sum()
+    if kept:
+        _error(f"the submissions of {len(kept)} company(ies) could not be read; the log keeps their earlier rows; "
+               "run fetch again to retry them")
     if failed:
         _error(f"{failed} row(s) of the log are failed requests; run fetch again to retry them")
-    return 1 if failed else 0
+    return 1 if failed or kept else 0
 
 
 def _denominators(args: argparse.Namespace, w: Workdir) -> int:
@@ -113,6 +112,8 @@ def _build(args: argparse.Namespace, w: Workdir) -> int:
 
 def _coverage_command(args: argparse.Namespace, w: Workdir) -> int:
     table = _coverage(w)
+    if args.readme is not None:
+        read_block(args.readme)  # a file that cannot take the table stops the command before it prints or writes
     print(to_markdown(table))
     table.to_csv(w.out / "coverage_by_quarter.csv", index=False)
     if args.readme is not None:
@@ -122,6 +123,8 @@ def _coverage_command(args: argparse.Namespace, w: Workdir) -> int:
 
 def _listing(args: argparse.Namespace, w: Workdir) -> int:
     w.require("raw", "fetch_log_history.csv", "universe.csv")  # reading the cover pages takes minutes
+    if listing.missing_submissions(w):
+        user_agent()  # there will be requests: say now if they cannot be made, not after the cover pages
     listing.cover_tags(w, progress=_say)
     listing.cover(w)
     listing.fetch_submissions(Client(), w)
@@ -136,7 +139,9 @@ def _listing(args: argparse.Namespace, w: Workdir) -> int:
 
 def _manifest(args: argparse.Namespace, w: Workdir) -> int:
     w.require("fetch_log_history.csv")
-    filings, quarters = manifest.filings(_fetch_log(w)), _coverage(w)
+    if args.to.exists() and not args.to.is_dir():
+        raise UsageError(f"{args.to} is not a directory")
+    filings, quarters = manifest.filings(read_log(w)), _coverage(w)
     args.to.mkdir(parents=True, exist_ok=True)
     filings.to_csv(args.to / "filings.csv", index=False)
     quarters.to_csv(args.to / "coverage.csv", index=False)
@@ -148,7 +153,13 @@ def _manifest(args: argparse.Namespace, w: Workdir) -> int:
 def _verify(args: argparse.Namespace, w: Workdir) -> int:
     if not args.manifest.is_file():
         raise UsageError(f"{args.manifest} is not there; run manifest first")
-    filings = pd.read_csv(args.manifest, dtype={"accession": str})
+    try:
+        filings = pd.read_csv(args.manifest, dtype={"accession": str})
+    except (pd.errors.EmptyDataError, pd.errors.ParserError, UnicodeDecodeError):
+        filings = pd.DataFrame()
+    lacking = [c for c in manifest.COLUMNS if c not in filings]
+    if lacking:
+        raise UsageError(f"{args.manifest} is not a manifest: it has no column {', '.join(lacking)}")
     expected = (filings.status == "ok").sum()
     missing = manifest.missing(filings, w)
     for f in missing.itertuples():

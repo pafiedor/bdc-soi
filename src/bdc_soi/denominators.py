@@ -48,8 +48,9 @@ from pathlib import Path
 import pandas as pd
 from lxml import etree
 
+from bdc_soi.fetch import ok_filings
 from bdc_soi.parse import D, X, open_any
-from bdc_soi.workdir import Workdir, counted
+from bdc_soi.workdir import Workdir, counted, read_table
 
 UNDIM = {"InvestmentOwnedAtFairValue": "fv_total", "InvestmentsFairValueDisclosure": "fv_disc",
          "AssetsFairValueDisclosure": "assets_fv_disc", "LongTermInvestments": "lti", "Investments": "lti",
@@ -143,7 +144,12 @@ def pick_fv_total(fv_total_all: str | None, anchors: Iterable[float | None]) -> 
 
 
 def error_text(e: Exception, path: str | Path, name: str) -> str:
-    """The first 120 characters of the error, naming the file by name and never by its full path."""
+    """The first 120 characters of the error, naming the file by name and never by its full path.
+
+    For a file that is not there the text is not the reference scripts': theirs was the bare path in the
+    reconciliation table, and the errno message for the .gz name in the denominators table. Every reader of the
+    text looks only at whether there is one.
+    """
     text = f"{type(e).__name__}: {name}" if isinstance(e, FileNotFoundError) else str(e).replace(str(path), name)
     return text[:120]
 
@@ -276,8 +282,7 @@ def _read_filing(root: Path, instance: str, period: str) -> dict:
 
 def _read_all(workdir: Workdir, workers: int, progress: Callable[[str], None] | None) -> pd.DataFrame:
     """The candidates of every filing of the fetch log that has an instance, one row each."""
-    log = pd.read_csv(workdir.out / "fetch_log_history.csv", dtype={"acc": str})
-    log = log[log.status == "ok"].reset_index(drop=True)
+    log = ok_filings(workdir).reset_index(drop=True)
     filings = (repeat(workdir.root), log.instance, log.period)
     if workers == 1:
         res = list(counted(map(_read_filing, *filings), len(log), "filings read", progress))
@@ -300,7 +305,7 @@ def run(workdir: Workdir, workers: int | None = None, derive_only: bool = False,
     raw = workdir.out / "denominators_raw.csv"
     if derive_only:
         workdir.require(raw.name)
-        R = pd.read_csv(raw, dtype={"acc": str, "fv_total_all": str, "aff_values": str})
+        R = read_table(raw, dtype={"acc": str, "fv_total_all": str, "aff_values": str})
     else:
         workdir.require("raw", "fetch_log_history.csv")
         R = _read_all(workdir, workers or os.cpu_count() or 1, progress)

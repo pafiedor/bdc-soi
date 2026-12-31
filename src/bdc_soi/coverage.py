@@ -59,12 +59,18 @@ def to_markdown(table: pd.DataFrame) -> str:
     return "\n".join(lines)
 
 
-def replace_block(path: Path, markdown: str) -> None:
-    """Put the table between the two markers of a Markdown file, in place of what is there."""
+def read_block(path: Path) -> tuple[str, str]:
+    """What a Markdown file has before and after its two markers; UsageError if it does not have one pair."""
     if not path.is_file():
         raise UsageError(f"{path} is not there")
     text = path.read_text(encoding="utf-8")
     if text.count(START) != 1 or text.count(END) != 1 or text.index(END) < text.index(START):
         raise UsageError(f"{path} needs one {START} and, after it, one {END}")
     before, rest = text.split(START)
-    path.write_text(f"{before}{START}\n{markdown}\n{END}{rest.split(END)[1]}", encoding="utf-8")
+    return before, rest.split(END)[1]
+
+
+def replace_block(path: Path, markdown: str) -> None:
+    """Put the table between the two markers of a Markdown file, in place of what is there."""
+    before, after = read_block(path)
+    path.write_text(f"{before}{START}\n{markdown}\n{END}{after}", encoding="utf-8")

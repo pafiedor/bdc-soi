@@ -32,7 +32,8 @@ import numpy as np
 import pandas as pd
 from lxml import etree
 
-from bdc_soi.workdir import Workdir, counted
+from bdc_soi.fetch import ok_filings, read_log
+from bdc_soi.workdir import UsageError, Workdir, counted, read_table
 
 TAGS = ["EntityPublicFloat", "NoTradingSymbolFlag", "Security12bTitle", "Security12gTitle", "SecurityExchangeName",
         "TradingSymbol"]
@@ -88,14 +89,15 @@ def cover_tags(workdir: Workdir, all_instances: bool = False,
 
     Incremental: instances already in cover_tags_raw.csv are skipped, unless all_instances. An instance may have
     been gzipped since the fetch log was written, so <name>.xml and <name>.xml.gz are the same instance.
-    progress, if given, is called with each progress line.
+    An instance that is not well-formed is skipped, where the reference script stopped: none of its tags is kept,
+    so its filing reads as one without cover tags, and a later run tries it again.
+    progress, if given, is called with each progress line and with one line per instance skipped.
     """
     workdir.require("raw", "fetch_log_history.csv")
-    log = pd.read_csv(workdir.out / "fetch_log_history.csv", dtype={"acc": str})
-    log = log[log.status == "ok"]
+    log = ok_filings(workdir)
     raw_csv = workdir.out / "cover_tags_raw.csv"
     if raw_csv.exists() and not all_instances:
-        old = pd.read_csv(raw_csv)
+        old = read_table(raw_csv)
     else:
         old = pd.DataFrame(columns=RAW_COLUMNS)
     done = set(old.instance)
@@ -105,7 +107,11 @@ def cover_tags(workdir: Workdir, all_instances: bool = False,
     for i in counted(todo, len(todo), "cover pages read", progress):
         for name in (i, i + ".gz"):
             if (workdir.root / name).exists():
-                rows += _parse_cover(workdir.root, name)
+                try:
+                    rows += _parse_cover(workdir.root, name)
+                except Exception as e:
+                    if progress:
+                        progress(f"{name} is skipped, it is not well-formed: {type(e).__name__}")
                 break
     raw = pd.concat([old, pd.DataFrame(rows, columns=RAW_COLUMNS)], ignore_index=True)
     raw.to_csv(raw_csv, index=False)
@@ -125,7 +131,7 @@ def cover_tags(workdir: Workdir, all_instances: bool = False,
 def cover(workdir: Workdir) -> pd.DataFrame:
     """Listing evidence per filing of the fetch log: whether its cover page has common stock on an exchange."""
     workdir.require("cover_tags_wide.csv", "fetch_log_history.csv")
-    w = pd.read_csv(workdir.out / "cover_tags_wide.csv")
+    w = read_table(workdir.out / "cover_tags_wide.csv")
     w["title"] = w.Security12bTitle.fillna("").map(html.unescape).str.replace("\xa0", " ")
     w["ex"] = w.SecurityExchangeName.fillna("")
     isnote = w.title.str.contains(r"note|%|debenture|bond|preferred|due 20", case=False)
@@ -145,7 +151,7 @@ def cover(workdir: Workdir) -> pd.DataFrame:
         notick=("NoTradingSymbolFlag", lambda s: s.notna().any())).reset_index()
     # acc is read as a number here, so listing_cover.csv and listing_status.csv hold it without its leading zeros
     # (and with ".0" if any row of the log has no filing): kept as is
-    f = pd.read_csv(workdir.out / "fetch_log_history.csv")
+    f = read_log(workdir, acc_as_text=False)
     f = f[f.instance.notna()].copy()
     f["instance"] = f.instance.str.replace(r"\.gz$", "", regex=True)
     m = f.merge(g, on="instance", how="left")
@@ -159,15 +165,23 @@ def cover(workdir: Workdir) -> pd.DataFrame:
 
 # ---- submissions
 
-def fetch_submissions(client, workdir: Workdir) -> None:
-    """Fetch the submissions of the included BDCs, with their older pages. Files on disk are not fetched again."""
+def missing_submissions(workdir: Workdir) -> list[int]:
+    """The included companies of the universe that have no file in subm/."""
     workdir.require("universe.csv")
-    u = pd.read_csv(workdir.out / "universe.csv")
+    u = read_table(workdir.out / "universe.csv")
+    return [int(cik) for cik in u[u.include].cik if not (workdir.subm / f"{cik}.json").exists()]
+
+
+def fetch_submissions(client, workdir: Workdir) -> None:
+    """Fetch the submissions of the included BDCs, with their older pages.
+
+    Files on disk are never fetched again, however old: delete subm/, or a company's file, before updating a panel,
+    or the forms and tender offers counted are those of the first run.
+    """
+    todo = missing_submissions(workdir)
     workdir.subm.mkdir(parents=True, exist_ok=True)
-    for cik in u[u.include].cik:
+    for cik in todo:
         path = workdir.subm / f"{cik}.json"
-        if path.exists():
-            continue
         d = client.get(f"https://data.sec.gov/submissions/CIK{cik:010d}.json").json()
         d["_older"] = [client.get("https://data.sec.gov/submissions/" + f["name"]).json()
                        for f in d.get("filings", {}).get("files", [])]
@@ -182,7 +196,10 @@ def forms(workdir: Workdir) -> None:
     workdir.require("subm")
     rows, meta = [], []
     for path in sorted(workdir.subm.glob("*.json"), key=lambda p: int(p.stem)):
-        d = json.loads(path.read_text(encoding="utf-8"))
+        try:
+            d = json.loads(path.read_text(encoding="utf-8"))
+        except ValueError:
+            raise UsageError(f"subm/{path.name} cannot be read; delete it and run listing again") from None
         cik = int(path.stem)
         meta.append(dict(cik=cik, name_now=d.get("name"), tickers=";".join(d.get("tickers", [])),
                          exchanges=";".join(x or "" for x in d.get("exchanges", [])),
@@ -289,9 +306,9 @@ def status(workdir: Workdir, panel_end: str | None = None) -> pd.DataFrame:
     panel_end decides which NAV-tender programmes have stopped; None is the latest period end in the cover table.
     """
     workdir.require("universe.csv", "listing_cover.csv", "listing_forms.csv")
-    cov = pd.read_csv(workdir.out / "listing_cover.csv", dtype={"acc": str})
-    fo = pd.read_csv(workdir.out / "listing_forms.csv")
-    u = pd.read_csv(workdir.out / "universe.csv")
+    cov = read_table(workdir.out / "listing_cover.csv", dtype={"acc": str})
+    fo = read_table(workdir.out / "listing_forms.csv")
+    u = read_table(workdir.out / "universe.csv")
     u = u[u.include][["cik", "name", "source"]]
 
     ent = _entities(u, cov, fo, pd.Timestamp(cov.period.max() if panel_end is None else panel_end))

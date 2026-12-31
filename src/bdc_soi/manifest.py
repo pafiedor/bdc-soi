@@ -10,7 +10,8 @@ COLUMNS = ["cik", "name", "form", "accession", "filed", "period", "status"]
 
 
 def filings(fetch_log: pd.DataFrame) -> pd.DataFrame:
-    """The rows of the fetch log that name a filing, whatever their status. No column holds a path.
+    """The rows of the fetch log that name a filing, whatever their status. No column holds a path: the status of
+    a failed request is the text of its error, in which fetch names files from the workdir.
 
     accession is the 18-digit number without dashes, as text: read it as text, or its leading zeros are lost.
     """

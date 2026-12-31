@@ -4,7 +4,7 @@ import json
 import pandas as pd
 import pytest
 
-from bdc_soi.listing import cover, cover_tags, fetch_submissions, forms, status
+from bdc_soi.listing import cover, cover_tags, fetch_submissions, forms, missing_submissions, status
 from bdc_soi.workdir import UsageError, Workdir
 from fixtures import write
 
@@ -102,6 +102,37 @@ def test_an_instance_gzipped_after_the_fetch_is_found_and_not_read_twice(workdir
         assert len(read(workdir, "cover_tags_raw.csv")) == 3
     cover(workdir)
     assert read(workdir, "listing_cover.csv").cover.tolist() == ["listed"]
+
+
+def test_an_instance_that_is_not_well_formed_is_skipped_and_the_others_are_kept(workdir):
+    whole = cover_page(COMMON)
+    write(workdir.raw, "1_htm.xml", whole[:-10])       # cut short after its cover tags
+    write(workdir.raw, "2_htm.xml", whole)
+    write(workdir.raw, "3_htm.xml", b"")
+    write(workdir.raw, "4_htm.xml", whole, gz=True)
+    (workdir.raw / "4_htm.xml.gz").write_bytes((workdir.raw / "4_htm.xml.gz").read_bytes()[:-12])
+    log(workdir, "1_htm.xml", "2_htm.xml", "3_htm.xml", "4_htm.xml")
+    lines = []
+    wide = cover_tags(workdir, progress=lines.append)
+    assert wide.instance.tolist() == ["raw/2_htm.xml"]
+    assert [line for line in lines if "skipped" in line] == [
+        "raw/1_htm.xml is skipped, it is not well-formed: XMLSyntaxError",
+        "raw/3_htm.xml is skipped, it is not well-formed: XMLSyntaxError",
+        "raw/4_htm.xml.gz is skipped, it is not well-formed: EOFError"]
+    assert set(read(workdir, "cover_tags_raw.csv").instance) == {"raw/2_htm.xml"}
+    assert cover(workdir).cover.tolist() == ["no_dei_tags", "listed", "no_dei_tags", "no_dei_tags"]
+
+    write(workdir.raw, "1_htm.xml", whole)             # fetched again: a later run reads it
+    assert cover_tags(workdir).instance.tolist() == ["raw/1_htm.xml", "raw/2_htm.xml"]
+
+
+@pytest.mark.parametrize("status", ["no inline XBRL instance", "error: down"])
+def test_a_log_without_a_fetched_filing_is_a_usage_error(workdir, status):
+    pd.DataFrame([dict(cik=1, name="Fund 1", form="10-Q", acc="1", filed="2023-05-10", period="2023-03-31",
+                       status=status, instance=None)]).to_csv(workdir.out / "fetch_log_history.csv", index=False)
+    with pytest.raises(UsageError, match="^fetch_log_history.csv has no fetched filing; run fetch again$"):
+        cover_tags(workdir)
+    assert not (workdir.out / "cover_tags_raw.csv").exists()
 
 
 # ---- submissions
@@ -261,6 +292,21 @@ def test_the_flag_has_one_row_per_company_and_period(workdir):
     flag = read(workdir, "listing_flag.csv")
     assert list(flag.columns) == ["cik", "name", "period", "status"]
     assert flag.period.tolist() == ["2026-06-30", "2026-03-31"]
+
+
+def test_a_submissions_file_that_is_cut_short_is_named(workdir):
+    workdir.subm.mkdir()
+    (workdir.subm / "7.json").write_text('{"name": ')
+    with pytest.raises(UsageError, match="^subm/7.json cannot be read; delete it and run listing again$"):
+        forms(workdir)
+
+
+def test_missing_submissions_are_those_of_included_companies_without_a_file(workdir):
+    universe(workdir, 7, 8)
+    assert missing_submissions(workdir) == [7, 8]
+    workdir.subm.mkdir()
+    (workdir.subm / "7.json").write_text("{}")
+    assert missing_submissions(workdir) == [8]
 
 
 # ---- a step that is run too early

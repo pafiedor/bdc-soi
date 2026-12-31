@@ -1,4 +1,5 @@
 """The command line, on small workdirs and with a fake client: what each command writes, prints and returns."""
+import io
 import json
 
 import pandas as pd
@@ -184,10 +185,37 @@ def test_fetch_since_moves_the_window(workdir, use):
 
 
 def test_fetch_with_failed_requests_says_so_and_returns_1(workdir, use, capsys):
-    use({**fetched(3), f"{SEC}CIK0000000004.json": requests.ConnectionError("down")})
-    assert run(workdir, "fetch", "--only", "3", "4") == 1
-    assert "1 row(s) of the log are failed requests; run fetch again" in capsys.readouterr().err
-    assert run(workdir, "fetch", "--only", "3") == 0     # an earlier failure of another company does not count
+    pages = fetched(3)
+    folder = f"https://www.sec.gov/Archives/edgar/data/3/{acc(3)}/"
+    use({**pages, folder + "x_htm.xml": requests.ConnectionError("down")})
+    assert run(workdir, "fetch", "--only", "3") == 1
+    assert capsys.readouterr().err.splitlines()[-1] == \
+        "bdc-soi: 1 row(s) of the log are failed requests; run fetch again to retry them"
+    use(pages)
+    assert run(workdir, "fetch", "--only", "3") == 0
+    use(fetched(2))
+    assert run(workdir, "fetch", "--only", "2") == 0     # an earlier failure of another company does not count
+
+
+def test_fetch_says_which_companies_keep_their_earlier_rows(workdir, use, capsys):
+    before = (workdir.out / "fetch_log_history.csv").read_text()
+    use({f"{SEC}CIK{cik:010d}.json": requests.ConnectionError("down") for cik in (1, 2, 3, 4)})
+    assert run(workdir, "fetch") == 1
+    out, err = capsys.readouterr()
+    assert err.splitlines()[-1] == ("bdc-soi: the submissions of 4 company(ies) could not be read; the log keeps "
+                                    "their earlier rows; run fetch again to retry them")
+    after = (workdir.out / "fetch_log_history.csv").read_text()
+    assert pd.read_csv(io.StringIO(after), dtype=str).equals(pd.read_csv(io.StringIO(before), dtype=str))
+    assert run(workdir, "denominators", "--workers", "1") == 0   # the instances are still read
+
+
+def test_fetch_of_an_empty_instance_returns_1_and_saves_nothing(workdir, use, capsys):
+    use(fetched(3, body=b""))
+    assert run(workdir, "fetch", "--only", "3") == 1
+    assert "1 row(s) of the log are failed requests" in capsys.readouterr().err
+    log = pd.read_csv(workdir.out / "fetch_log_history.csv").set_index("cik")
+    assert log.status[3] == "error: empty instance"
+    assert not list((workdir.raw / PERIOD).glob("3_*"))
 
 
 @pytest.mark.parametrize("cik", ["5", "999"])
@@ -252,15 +280,16 @@ def test_the_readme_block_is_replaced_not_appended(built, tmp_path, monkeypatch,
     assert path.read_text(encoding="utf-8") == expected
 
 
-@pytest.mark.parametrize("text", [None, "no markers", "<!-- coverage:end --> <!-- coverage:start -->",
+@pytest.mark.parametrize("text", [None, "no markers", "<!-- coverage:start -->",
+                                  "<!-- coverage:end --> <!-- coverage:start -->",
                                   "<!-- coverage:start --> <!-- coverage:start --> <!-- coverage:end -->"])
 def test_a_readme_without_one_pair_of_markers_is_left_alone(built, tmp_path, capsys, text):
     path = tmp_path / "x.md"
     if text is not None:
         path.write_text(text)
     assert run(built, "coverage", "--readme", str(path)) == 2
-    err = capsys.readouterr().err
-    assert err.startswith("bdc-soi: ") and err.count("\n") == 1
+    assert one_line(capsys).startswith("bdc-soi: ")          # and nothing on stdout
+    assert not (built.out / "coverage_by_quarter.csv").exists()
     assert path.exists() == (text is not None)
     assert text is None or path.read_text() == text
 
@@ -294,6 +323,29 @@ def test_listing_asks_for_the_submissions_that_are_missing(workdir, use):
     client = use({f"{SEC}CIK0000000004.json": {"name": "Fund 4", "filings": {"recent": {"form": []}}}})
     assert run(workdir, "listing") == 0
     assert client.asked == [f"{SEC}CIK0000000004.json"]
+
+
+def test_listing_skips_an_instance_that_is_not_well_formed(workdir, use, capsys):
+    use()
+    put_submissions(workdir, 1, 2, 3, 4)
+    name = f"raw/{PERIOD}/1_{acc(1)}_x_htm.xml"
+    (workdir.root / name).write_bytes(BODY[:len(BODY) // 2])
+    assert run(workdir, "listing") == 0
+    out, err = capsys.readouterr()
+    assert [line for line in err.splitlines() if "skipped" in line] == [
+        f"{name} is skipped, it is not well-formed: XMLSyntaxError"]
+    assert str(workdir.root) not in err
+    assert out.splitlines()[:1] == ["2 filings"]
+    assert pd.read_csv(workdir.out / "listing_cover.csv").cover.tolist() == ["no_dei_tags", "no_dei_tags"]
+
+
+def test_listing_names_a_submissions_file_that_is_cut_short(workdir, use, capsys):
+    use()
+    put_submissions(workdir, 1, 2, 3, 4)
+    (workdir.subm / "2.json").write_text('{"name": "Fund 2", "filings": {"rec')
+    assert run(workdir, "listing") == 2
+    assert capsys.readouterr().err.splitlines()[-1] == \
+        "bdc-soi: subm/2.json cannot be read; delete it and run listing again"
 
 
 # ---- manifest and verify
@@ -331,7 +383,71 @@ def test_verify_without_a_manifest(workdir, tmp_path, capsys):
     assert one_line(capsys) == f"bdc-soi: {path} is not there; run manifest first"
 
 
+@pytest.mark.parametrize("text", ["a,b\n1,2\n", "", "cik,name,form\n1,x,10-Q\n"])
+def test_verify_of_a_file_that_is_not_a_manifest(workdir, tmp_path, capsys, text):
+    path = tmp_path / "bad.csv"
+    path.write_text(text)
+    assert run(workdir, "verify", "--manifest", str(path)) == 2
+    line = one_line(capsys)
+    assert line.startswith("bdc-soi: ") and "bad.csv" in line
+
+
+def test_manifest_to_a_path_that_is_a_file(built, tmp_path, capsys):
+    to = tmp_path / "taken"
+    to.write_text("x")
+    assert run(built, "manifest", "--to", str(to)) == 2
+    assert one_line(capsys) == f"bdc-soi: {to} is not a directory"
+    assert to.read_text() == "x"
+
+
 # ---- what goes wrong
+
+LOGS_WITHOUT_A_FETCHED_FILING = {
+    "no filing in the window": [dict(cik=4, name="Fund 4", last_register=2026, status="no 10-Q/10-K in window")],
+    "every request failed": [dict(cik=c, name=f"Fund {c}", last_register=2026, status="submissions error: down")
+                             for c in (1, 2, 3, 4)],
+    "no instance": [dict(cik=3, name="Fund 3", last_register=2026, form="10-Q", acc=acc(3), filed="2026-08-01",
+                         period=PERIOD, prim="x.htm", status="no inline XBRL instance")],
+}
+COLUMNS = ["cik", "name", "last_register", "form", "acc", "filed", "period", "prim", "status", "instance"]
+
+
+@pytest.mark.parametrize("rows", LOGS_WITHOUT_A_FETCHED_FILING.values(), ids=LOGS_WITHOUT_A_FETCHED_FILING)
+@pytest.mark.parametrize("argv", [["denominators", "--workers", "1"], ["build"], ["listing"]])
+def test_a_log_without_a_fetched_filing_stops_the_steps_that_read_instances(built, use, capsys, rows, argv):
+    use()
+    put_submissions(built, 1, 2, 3, 4)
+    kept = ["denominators_raw.csv", "denominators_history.csv", "recon_history.csv", "recon_gap_panel.csv",
+            "positions/positions_2026.parquet", "facts_long/facts_long_2026.parquet"]
+    before = {name: (built.out / name).read_bytes() for name in kept}
+    pd.DataFrame(rows, columns=COLUMNS).to_csv(built.out / "fetch_log_history.csv", index=False)
+    assert run(built, *argv) == 2
+    assert one_line(capsys) == "bdc-soi: fetch_log_history.csv has no fetched filing; run fetch again"
+    assert {name: (built.out / name).read_bytes() for name in kept} == before
+    assert not list(built.out.glob("cover_tags*")) and not list(built.out.glob("listing*"))
+
+
+@pytest.mark.parametrize("argv,file,step", [
+    (["fetch", "--only", "3"], "universe.csv", "universe"),
+    (["fetch", "--only", "3"], "fetch_log_history.csv", "fetch"),
+    (["denominators", "--workers", "1"], "fetch_log_history.csv", "fetch"),
+    (["denominators", "--derive-only"], "denominators_raw.csv", "denominators"),
+    (["build"], "fetch_log_history.csv", "fetch"),
+    (["build"], "denominators_history.csv", "denominators"),
+    (["build"], "universe.csv", "universe"),
+    (["coverage"], "recon_history.csv", "build"),
+    (["listing"], "fetch_log_history.csv", "fetch"),
+    (["listing"], "universe.csv", "universe"),
+    (["manifest"], "fetch_log_history.csv", "fetch"),
+    (["manifest"], "recon_history.csv", "build"),
+])
+def test_an_empty_table_is_one_line_that_names_it(built, use, tmp_path, capsys, argv, file, step):
+    use(fetched(3))
+    put_submissions(built, 1, 2, 3, 4)
+    (built.out / file).write_text("")
+    assert run(built, *argv, *(["--to", str(tmp_path / "m")] if argv == ["manifest"] else [])) == 2
+    assert capsys.readouterr().err.splitlines()[-1] == f"bdc-soi: {file} cannot be read; run {step} again"
+
 
 @pytest.mark.parametrize("argv,message", [
     (["fetch"], "universe.csv is not there; run universe first"),
@@ -360,19 +476,22 @@ def test_listing_without_a_universe_stops_before_reading_anything(workdir, capsy
     assert one_line(capsys) == "bdc-soi: universe.csv is not there; run universe first"
 
 
-@pytest.mark.parametrize("command", ["universe", "fetch"])
+@pytest.mark.parametrize("command", ["universe", "fetch", "listing"])
 @pytest.mark.parametrize("value", [None, "no address", CONTACT + "\u0142"])
 def test_no_usable_user_agent_stops_before_any_request(workdir, use, monkeypatch, capsys, command, value):
     client = use()
+    put_submissions(workdir, 1, 2, 3)   # company 4 has none, so listing has a request to make
     if value is None:
         monkeypatch.delenv("SEC_USER_AGENT")
     else:
         monkeypatch.setenv("SEC_USER_AGENT", value)
+    before = sorted(p.name for p in workdir.out.iterdir())
     assert run(workdir, command) == 2
     line = one_line(capsys)
     assert line.startswith("bdc-soi: ") and "SEC_USER_AGENT" in line
     assert value is None or value not in line
     assert client.asked == []
+    assert sorted(p.name for p in workdir.out.iterdir()) == before   # listing has not read the cover pages first
 
 
 def test_a_network_failure_is_one_line_without_the_user_agent(tmp_path, use, monkeypatch, capsys):
