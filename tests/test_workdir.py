@@ -53,6 +53,11 @@ def test_require_reports_the_first_missing_file(tmp_path):
         w.require("universe.csv", "recon_history.csv", "listing_forms.csv")
 
 
+def test_require_reports_a_name_no_step_writes(tmp_path):
+    with pytest.raises(UsageError, match="^other.csv is not there$"):
+        Workdir.at(tmp_path).require("other.csv")
+
+
 def test_a_test_cannot_open_a_connection():
     with socket.socket() as s, pytest.raises(pytest.fail.Exception, match="network connection"):
         s.connect(("127.0.0.1", 9))

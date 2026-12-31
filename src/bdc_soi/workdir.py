@@ -1,8 +1,13 @@
 """The working directory: raw downloads, submissions and outputs, all under one root."""
 from __future__ import annotations
 
+import time
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TypeVar
+
+T = TypeVar("T")
 
 # the command that writes each file in out/ that a later step needs
 STEP_FOR = {
@@ -51,4 +56,15 @@ class Workdir:
                 if not (self.root / name).is_dir():
                     raise UsageError(f"{name}/ is not there; run {STEP_FOR_DIR[name]} first")
             elif not (self.out / name).is_file():
-                raise UsageError(f"{name} is not there; run {STEP_FOR[name]} first")
+                step = f"; run {STEP_FOR[name]} first" if name in STEP_FOR else ""
+                raise UsageError(f"{name} is not there{step}")
+
+
+def counted(items: Iterable[T], total: int, what: str, progress: Callable[[str], None] | None,
+            every: int = 250) -> Iterator[T]:
+    """The items unchanged, with a progress line after every so many of them and after the last."""
+    t0 = time.time()
+    for n, item in enumerate(items, 1):
+        yield item
+        if progress and (n % every == 0 or n == total):
+            progress(f"{n}/{total} {what}, {time.time() - t0:.0f}s")

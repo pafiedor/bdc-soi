@@ -40,7 +40,7 @@ out/denominators_history.csv (one row per filing, all filings incl. amendments).
 from __future__ import annotations
 
 import os
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from concurrent.futures import ProcessPoolExecutor
 from itertools import repeat
 from pathlib import Path
@@ -49,7 +49,7 @@ import pandas as pd
 from lxml import etree
 
 from bdc_soi.parse import D, X, open_any
-from bdc_soi.workdir import Workdir
+from bdc_soi.workdir import Workdir, counted
 
 UNDIM = {"InvestmentOwnedAtFairValue": "fv_total", "InvestmentsFairValueDisclosure": "fv_disc",
          "AssetsFairValueDisclosure": "assets_fv_disc", "LongTermInvestments": "lti", "Investments": "lti",
@@ -274,34 +274,36 @@ def _read_filing(root: Path, instance: str, period: str) -> dict:
     return {"instance": instance, **one(root / instance, period, name=instance)}
 
 
-def _read_all(workdir: Workdir, workers: int) -> pd.DataFrame:
+def _read_all(workdir: Workdir, workers: int, progress: Callable[[str], None] | None) -> pd.DataFrame:
     """The candidates of every filing of the fetch log that has an instance, one row each."""
     log = pd.read_csv(workdir.out / "fetch_log_history.csv", dtype={"acc": str})
     log = log[log.status == "ok"].reset_index(drop=True)
     filings = (repeat(workdir.root), log.instance, log.period)
     if workers == 1:
-        res = list(map(_read_filing, *filings))
+        res = list(counted(map(_read_filing, *filings), len(log), "filings read", progress))
     else:
         with ProcessPoolExecutor(workers) as ex:
-            res = list(ex.map(_read_filing, *filings, chunksize=8))
+            res = list(counted(ex.map(_read_filing, *filings, chunksize=8), len(log), "filings read", progress))
     # named columns, so that the table has them all even if no file could be read
     errors = ["parse_error"] if any("parse_error" in r for r in res) else []
     R = pd.DataFrame(res, columns=["instance", *READ_COLUMNS, *errors])
     return log[LOG_COLUMNS].merge(R, on="instance", how="left")
 
 
-def run(workdir: Workdir, workers: int | None = None, derive_only: bool = False) -> pd.DataFrame:
+def run(workdir: Workdir, workers: int | None = None, derive_only: bool = False,
+        progress: Callable[[str], None] | None = None) -> pd.DataFrame:
     """Read the candidates of every filing, choose a denominator for each, write both tables and return the second.
 
     With derive_only, start from out/denominators_raw.csv instead of parsing the instances again.
+    progress, if given, is called with each progress line.
     """
     raw = workdir.out / "denominators_raw.csv"
     if derive_only:
         workdir.require(raw.name)
         R = pd.read_csv(raw, dtype={"acc": str, "fv_total_all": str, "aff_values": str})
     else:
-        workdir.require("fetch_log_history.csv")
-        R = _read_all(workdir, workers or os.cpu_count() or 1)
+        workdir.require("raw", "fetch_log_history.csv")
+        R = _read_all(workdir, workers or os.cpu_count() or 1, progress)
         R.to_csv(raw, index=False)
     R = derive(R)
     # on an empty table, apply would return the table's own columns

@@ -24,6 +24,7 @@ import gzip
 import html
 import json
 import os
+from collections.abc import Callable
 from importlib.resources import files
 from pathlib import Path
 
@@ -31,7 +32,7 @@ import numpy as np
 import pandas as pd
 from lxml import etree
 
-from bdc_soi.workdir import Workdir
+from bdc_soi.workdir import Workdir, counted
 
 TAGS = ["EntityPublicFloat", "NoTradingSymbolFlag", "Security12bTitle", "Security12gTitle", "SecurityExchangeName",
         "TradingSymbol"]
@@ -81,11 +82,13 @@ def _parse_cover(root: Path, instance: str) -> list[tuple]:
     return rows
 
 
-def cover_tags(workdir: Workdir, all_instances: bool = False) -> pd.DataFrame:
+def cover_tags(workdir: Workdir, all_instances: bool = False,
+               progress: Callable[[str], None] | None = None) -> pd.DataFrame:
     """Read the cover-page tags of the fetched instances; returns the wide table, one row per instance and context.
 
     Incremental: instances already in cover_tags_raw.csv are skipped, unless all_instances. An instance may have
     been gzipped since the fetch log was written, so <name>.xml and <name>.xml.gz are the same instance.
+    progress, if given, is called with each progress line.
     """
     workdir.require("raw", "fetch_log_history.csv")
     log = pd.read_csv(workdir.out / "fetch_log_history.csv", dtype={"acc": str})
@@ -97,9 +100,9 @@ def cover_tags(workdir: Workdir, all_instances: bool = False) -> pd.DataFrame:
         old = pd.DataFrame(columns=RAW_COLUMNS)
     done = set(old.instance)
     rows = []
-    for i in sorted(set(log.instance)):
-        if i in done or i + ".gz" in done or i.replace(".gz", "") in done:
-            continue
+    todo = [i for i in sorted(set(log.instance))
+            if not (i in done or i + ".gz" in done or i.replace(".gz", "") in done)]
+    for i in counted(todo, len(todo), "cover pages read", progress):
         for name in (i, i + ".gz"):
             if (workdir.root / name).exists():
                 rows += _parse_cover(workdir.root, name)

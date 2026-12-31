@@ -78,7 +78,8 @@ def test_three_good_filings(synthetic_workdir):
 def test_a_removed_line_stays_in_positions_with_its_verdict(tmp_path):
     body = instance(PERIOD, [*LOANS, ("Total investments", {FV: "100000000"})], totals=TOTALS)
     w = workdir(tmp_path, [{"cik": 1, "body": body}])
-    assert build(w).lines == 2
+    result = build(w)
+    assert (result.lines, result.removed) == (2, {"block": 1})
     r = recon(w).loc[1]
     assert (r.naive_sum, r.clean_sum, r.lines, r.gap_pct) == (2e8, 1e8, 2, 0)
     P = pd.read_parquet(w.out / "positions" / "positions_2026.parquet").set_index("inv_id")
@@ -147,6 +148,23 @@ def test_reconciliation_is_sorted_by_period_then_largest_total(tmp_path):
                            {"cik": 3, "period": "2025-12-31", "body": old}])
     build(w)
     assert list(recon(w).index) == [3, 2, 1]
+
+
+def test_a_rebuild_removes_the_yearly_files_it_did_not_write(tmp_path):
+    old = instance("2025-12-31", LOANS, totals=TOTALS)
+    w = workdir(tmp_path, [{"cik": 1, "body": GOOD}, {"cik": 1, "acc": "0002", "period": "2025-12-31", "body": old}])
+    build(w)
+    (w.out / "positions" / "notes.txt").touch()     # not the build's own file
+    for path in (w.raw / "2025-12-31").iterdir():
+        path.write_bytes(b"")
+    build(w)
+    assert sorted(p.name for p in (w.out / "positions").iterdir()) == ["notes.txt", "positions_2026.parquet"]
+    assert [p.name for p in (w.out / "facts_long").iterdir()] == ["facts_long_2026.parquet"]
+    for path in (w.raw / PERIOD).iterdir():
+        path.write_bytes(b"")
+    build(w)                                        # nothing at all to write
+    assert [p.name for p in (w.out / "positions").iterdir()] == ["notes.txt"]
+    assert list((w.out / "facts_long").iterdir()) == []
 
 
 # which filing is read

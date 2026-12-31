@@ -207,6 +207,22 @@ def test_only_restricts_the_companies(workdir):
     assert submissions_url(5) not in client.asked
 
 
+def test_only_keeps_the_rows_of_companies_it_has_not_fetched(workdir):
+    ciks = range(1, 28)
+    everyone = universe(*[(c, f"C{c}", True, 2024) for c in ciks])
+    pages = {submissions_url(c): submissions() for c in ciks}
+    fetch_history(FakeClient(pages | one_filing()), everyone, workdir)
+    before = read_log(workdir)
+
+    pages[submissions_url(27)] = KeyboardInterrupt()     # interrupted after the log of the first 25 of 26
+    with pytest.raises(KeyboardInterrupt):
+        fetch_history(FakeClient(pages), everyone, workdir, only=set(ciks) - {1})
+    after = read_log(workdir)
+    assert after.cik.tolist() == before.cik.tolist() == list(ciks)
+    assert after.status[6] == "no 10-Q/10-K in window"   # company 7, fetched again, replaces its row
+    assert before.status[6] == "ok"
+
+
 def test_start_moves_the_window(workdir):
     log = fetch_history(FakeClient(one_filing()), universe(), workdir, start="2023-04-01")
     assert log.status.tolist() == ["no 10-Q/10-K in window"]

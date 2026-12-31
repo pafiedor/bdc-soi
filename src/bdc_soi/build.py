@@ -17,7 +17,9 @@ adjusted per filing by denominators.final_denominator.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections import Counter
+from collections.abc import Callable
+from dataclasses import dataclass, field
 
 import pandas as pd
 
@@ -25,7 +27,7 @@ from bdc_soi.clean import dedupe
 from bdc_soi.denominators import error_text, final_denominator
 from bdc_soi.parse import CORE, FV, choose_filing, parse
 from bdc_soi.subtotals import apply_rules, norm_id
-from bdc_soi.workdir import Workdir
+from bdc_soi.workdir import Workdir, counted
 
 RECON_COLUMNS = ["cik", "name", "period", "form", "acc", "filed", "fv_total", "assets", "net_assets", "denom_flags",
                  "naive_sum", "clean_sum", "lines", "denom", "denom_src", "denom_note", "status", "gap_pct"]
@@ -34,9 +36,10 @@ NO_POSITIONS = ("no SoI facts on identifier axis", "no FV on identifier axis")
 
 @dataclass(frozen=True)
 class BuildResult:
-    """Counts of the rows of recon_history.csv, one per company and period, by status, and of the lines kept.
+    """Counts of the rows of recon_history.csv, one per company and period, by status, and of the lines.
 
-    filings is the sum of the four counts by status; lines counts the kept position lines that have a fair value.
+    filings is the sum of the four counts by status; lines counts the kept position lines that have a fair value,
+    and removed counts the other lines of positions/ by their verdict, with or without a fair value.
     """
     filings: int
     ok: int
@@ -44,15 +47,16 @@ class BuildResult:
     no_positions: int
     parse_errors: int
     lines: int
+    removed: dict[str, int] = field(default_factory=dict)
 
 
-def _parse_all(workdir: Workdir, log: pd.DataFrame) -> dict:
+def _parse_all(workdir: Workdir, log: pd.DataFrame, progress: Callable[[str], None] | None) -> dict:
     """(cik, period) -> accession -> (position facts or None, the log's row), in the log's order.
 
     A filing that cannot be read has None, and the error as its status.
     """
     parsed = {}
-    for r in log.itertuples():
+    for r in counted(log.itertuples(), len(log), "instances parsed", progress):
         path = workdir.root / r.instance
         try:
             pos = parse(path, r.period)[0]
@@ -85,18 +89,28 @@ def _lines(d: pd.DataFrame, cik: int, period: str, denom: float | None) -> pd.Da
 
 
 def _write_by_year(workdir: Workdir, name: str, frames: list[pd.DataFrame]) -> None:
-    """One file per period year, which keeps each of them small; none at all if there are no frames."""
-    if not frames:
-        return
-    df = pd.concat(frames)
+    """One file per period year, which keeps each of them small; none at all if there are no frames.
+
+    Files of an earlier build for a year that this one does not have are removed.
+    """
     folder = workdir.out / name
-    folder.mkdir(exist_ok=True)
-    for year, g in df.groupby(df.period.str[:4]):
-        g.to_parquet(folder / f"{name}_{year}.parquet", compression="zstd", compression_level=9)
+    written = set()
+    if frames:
+        df = pd.concat(frames)
+        folder.mkdir(exist_ok=True)
+        for year, g in df.groupby(df.period.str[:4]):
+            path = folder / f"{name}_{year}.parquet"
+            g.to_parquet(path, compression="zstd", compression_level=9)
+            written.add(path)
+    for path in set(folder.glob(f"{name}_*.parquet")) - written:
+        path.unlink()
 
 
-def build(workdir: Workdir) -> BuildResult:
-    """Write the positions, the facts and both reconciliation tables, and return the counts."""
+def build(workdir: Workdir, progress: Callable[[str], None] | None = None) -> BuildResult:
+    """Write the positions, the facts and both reconciliation tables, and return the counts.
+
+    progress, if given, is called with each progress line.
+    """
     workdir.require("raw", "fetch_log_history.csv", "denominators_history.csv", "universe.csv")
     log = pd.read_csv(workdir.out / "fetch_log_history.csv", dtype={"acc": str})
     log = log[log.status == "ok"]
@@ -106,7 +120,9 @@ def build(workdir: Workdir) -> BuildResult:
     scope_end = pd.read_csv(workdir.out / "universe.csv").set_index("cik").scope_end.dropna().to_dict()
 
     wide, longs, rec = [], [], []
-    for (cik, per), filings in _parse_all(workdir, log).items():
+    removed = Counter()
+    parsed = _parse_all(workdir, log, progress)
+    for (cik, per), filings in counted(parsed.items(), len(parsed), "company-periods cleaned", progress):
         acc = choose_filing({a: (len(pos) if pos else -1, a in den.index and pd.notna(den.at[a, "denom"]), r.filed)
                              for a, (pos, r) in filings.items()})
         pos, r = filings[acc]
@@ -130,6 +146,7 @@ def build(workdir: Workdir) -> BuildResult:
                 status = NO_POSITIONS[1]
             else:
                 kept = w[w["drop"] == ""]
+                removed.update(w.loc[w["drop"] != "", "drop"])
                 clean = kept[FV].sum()
                 base.update(naive_sum=w[FV].sum(), clean_sum=clean, lines=int(kept[FV].notna().sum()))
                 wide.append(w.rename(columns={"bdc": "cik"}))
@@ -153,4 +170,4 @@ def build(workdir: Workdir) -> BuildResult:
     return BuildResult(filings=len(rec), ok=statuses.count("ok"), out_of_scope=statuses.count("out_of_scope"),
                        no_positions=sum(s in NO_POSITIONS for s in statuses),
                        parse_errors=sum(s.startswith("parse error") for s in statuses),
-                       lines=sum(r.get("lines", 0) for r in rec))
+                       lines=sum(r.get("lines", 0) for r in rec), removed=dict(removed.most_common()))

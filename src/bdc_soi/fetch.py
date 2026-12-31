@@ -36,9 +36,9 @@ def filings(client, cik: int, start: str) -> list[dict]:
     return out
 
 
-def _on_disk(folder: Path, prefix: str) -> str | None:
+def on_disk(folder: Path, prefix: str) -> str | None:
     """The name of the instance in folder that starts with prefix, if there is one."""
-    for path in sorted(folder.iterdir()):
+    for path in sorted(folder.iterdir()) if folder.is_dir() else ():
         # An interrupted run can leave <instance>.part, which has the prefix but may be cut short: never an instance.
         if path.name.startswith(prefix) and not path.name.endswith(".part") and path.stat().st_size > 100:
             return path.name
@@ -50,7 +50,7 @@ def _fetch_instance(client, cik: int, filing: dict, workdir: Workdir) -> dict:
     folder = workdir.raw / filing["period"]
     folder.mkdir(parents=True, exist_ok=True)
     prefix = f"{cik}_{filing['acc']}_"
-    name = _on_disk(folder, prefix)
+    name = on_disk(folder, prefix)
     if name is None:
         base = f"https://www.sec.gov/Archives/edgar/data/{cik}/{filing['acc']}/"
         items = client.get(base + "index.json").json()["directory"]["item"]
@@ -92,19 +92,27 @@ def fetch_history(client, universe: pd.DataFrame, workdir: Workdir, start: str =
                   only: set[int] | None = None, progress: Callable[[str], None] | None = None) -> pd.DataFrame:
     """Fetch the instances of the included companies (those in only, if given) and return the log.
 
-    universe is out/universe.csv as pandas reads it. The log replaces out/fetch_log_history.csv, so a run
-    with only leaves a log of those companies alone. progress, if given, is called with each progress line.
+    universe is out/universe.csv as pandas reads it. The log replaces out/fetch_log_history.csv, but a
+    run with only keeps the rows that an existing log has for companies it has not fetched. progress, if given, is
+    called with each progress line.
     """
     companies = universe[universe.include]
     if only is not None:
         companies = companies[companies.cik.isin(only)]
     workdir.raw.mkdir(parents=True, exist_ok=True)
     workdir.out.mkdir(parents=True, exist_ok=True)
+    path = workdir.out / "fetch_log_history.csv"
+    earlier = []
+    if only is not None and path.exists():
+        earlier = pd.read_csv(path, dtype={"acc": str}).to_dict("records")
     rows = []
 
     def write_log() -> pd.DataFrame:
-        log = pd.DataFrame(rows, columns=LOG_COLUMNS)
-        log.to_csv(workdir.out / "fetch_log_history.csv", index=False)
+        fetched = {r["cik"] for r in rows}
+        kept = [r for r in earlier if r["cik"] not in fetched]
+        merged = sorted(kept + rows, key=lambda r: r["cik"]) if kept else rows   # the universe is in this order too
+        log = pd.DataFrame(merged, columns=LOG_COLUMNS)
+        log.to_csv(path, index=False)
         return log
 
     t0 = time.time()
@@ -118,5 +126,5 @@ def fetch_history(client, universe: pd.DataFrame, workdir: Workdir, start: str =
                 progress(f"{n}/{len(companies)} registrants, {len(rows)} rows, {time.time() - t0:.0f}s")
     log = write_log()
     if progress:
-        progress(log.status.value_counts().to_string(header=False))
+        progress(pd.DataFrame(rows, columns=LOG_COLUMNS).status.value_counts().to_string(header=False))
     return log

@@ -351,12 +351,19 @@ def test_derive_only_rebuilds_the_table_without_the_instances(tmp_path):
 
 
 @pytest.mark.parametrize("derive_only,message", [
-    (False, "^fetch_log_history.csv is not there; run fetch first$"),
+    (False, "^raw/ is not there; run fetch first$"),
     (True, "^denominators_raw.csv is not there; run denominators first$"),
 ])
 def test_run_names_the_step_to_run_first(tmp_path, derive_only, message):
     with pytest.raises(UsageError, match=message):
         run(Workdir.at(tmp_path), derive_only=derive_only)
+
+
+def test_run_needs_the_fetch_log_beside_raw(tmp_path):
+    w = Workdir.at(tmp_path)
+    w.raw.mkdir()
+    with pytest.raises(UsageError, match="^fetch_log_history.csv is not there; run fetch first$"):
+        run(w)
 
 
 def test_one_worker_starts_no_process(tmp_path, monkeypatch):

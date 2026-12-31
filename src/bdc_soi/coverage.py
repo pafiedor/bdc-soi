@@ -7,12 +7,17 @@ shares are per cent of the sum of totals in the quarter, and are empty where tha
 """
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
+
+from bdc_soi.workdir import UsageError
 
 COUNTS = ("companies", "with_total", "within_2_n")
 COLUMNS = ["quarter", "companies", "with_total", "investments_bn", "assets_bn", "total_unflagged_pct",
            "positions_pct", "within_2_pct", "within_5_pct", "within_2_n"]
+START, END = "<!-- coverage:start -->", "<!-- coverage:end -->"
 
 
 def _share(totals: pd.Series, mask: pd.Series) -> float:
@@ -52,3 +57,14 @@ def to_markdown(table: pd.DataFrame) -> str:
     for row in table.itertuples(index=False):
         lines.append("| " + " | ".join(_cell(c, v) for c, v in zip(table.columns, row, strict=True)) + " |")
     return "\n".join(lines)
+
+
+def replace_block(path: Path, markdown: str) -> None:
+    """Put the table between the two markers of a Markdown file, in place of what is there."""
+    if not path.is_file():
+        raise UsageError(f"{path} is not there")
+    text = path.read_text(encoding="utf-8")
+    if text.count(START) != 1 or text.count(END) != 1 or text.index(END) < text.index(START):
+        raise UsageError(f"{path} needs one {START} and, after it, one {END}")
+    before, rest = text.split(START)
+    path.write_text(f"{before}{START}\n{markdown}\n{END}{rest.split(END)[1]}", encoding="utf-8")
