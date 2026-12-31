@@ -5,8 +5,14 @@
 /out/
 /subm/
 /.venv/
-/.superpowers/
-/docs/superpowers/
 *.parquet
 *.xml
 *.gz
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.DS_Store
